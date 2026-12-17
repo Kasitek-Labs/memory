@@ -2,37 +2,32 @@ import { describe, expect, it } from "vitest";
 import {
   MemoryConflictError,
   MemoryNotFoundError,
-  createMemoryClient,
-  createInMemoryMemoryStore,
-  type BoundMemory,
   type MemoryStore,
 } from "../../src/index.js";
 import {
   FakeClock,
-  TestAuthorizer,
   actors,
-  createFixtureRegistry,
-  customerAppointmentRules,
   fixtureSource,
-  identityFor,
   preferredLanguageTarget,
   preferredSlotTarget,
   scopeWith,
   slotValue,
   subjects,
 } from "./index.js";
+import {
+  createMemoryFixtureState,
+  MemoryFixtureHarness,
+  type MemoryTestState,
+} from "./harness.js";
+import type { TestRule } from "./authorizer.js";
+import { fixtureScope } from "./fixtures.js";
 
 export interface MemoryStoreConformanceOptions {
   readonly name: string;
   readonly createStore: () => MemoryStore;
 }
 
-interface Fixture {
-  readonly clock: FakeClock;
-  readonly store: MemoryStore;
-  readonly client: BoundMemory;
-  readonly authorizer: TestAuthorizer;
-}
+type Fixture = MemoryTestState;
 
 function createFixture(
   options: MemoryStoreConformanceOptions,
@@ -41,37 +36,42 @@ function createFixture(
     readonly clock?: FakeClock;
     readonly actor?: (typeof actors)[keyof typeof actors];
     readonly subject?: (typeof subjects)[keyof typeof subjects];
-    readonly scope?: typeof import("./fixtures.js").fixtureScope;
-    readonly rules?: ReturnType<typeof customerAppointmentRules>;
+    readonly scope?: typeof fixtureScope;
+    readonly rules?: readonly TestRule[];
   } = {},
 ): Fixture {
-  const clock = overrides.clock ?? new FakeClock("2026-12-13T09:00:00.000Z");
-  const store = overrides.store ?? options.createStore();
-  const registry = createFixtureRegistry();
-  const actor = overrides.actor ?? actors.dispatch;
-  const subject = overrides.subject ?? subjects.customer42;
-  const authorizer = new TestAuthorizer({
-    rules:
-      overrides.rules ??
-      customerAppointmentRules(actor, undefined, subject),
+  return createMemoryFixtureState({
+    createStore: options.createStore,
+    ...overrides,
   });
-  const client = createMemoryClient({
-    store,
-    clock,
-    categories: registry,
-    authorizer,
-    identity: identityFor(actor, subject, {
-      ...(overrides.scope ? { scope: overrides.scope } : {}),
-      agentId: actor.id === actors.dispatch.id ? "dispatch" : undefined,
-    }),
-  });
-  return { clock, store, client, authorizer };
 }
 
 export function describeMemoryStoreConformance(
   options: MemoryStoreConformanceOptions,
 ): void {
   describe(`${options.name} conformance`, () => {
+    it("resets fixtures through the harness hook to identical empty state and clock", async () => {
+      const harness = new MemoryFixtureHarness({
+        createStore: options.createStore,
+      });
+      const first = harness.current;
+      expect((await first.client.list()).records).toEqual([]);
+      await first.client.remember(
+        preferredSlotTarget,
+        slotValue("thursday", "morning"),
+        fixtureSource("evt-1"),
+        "op-harness-1",
+      );
+      expect((await first.client.list()).records).toHaveLength(1);
+
+      const reset = harness.reset();
+      expect(reset.clock.iso()).toBe("2026-12-13T09:00:00.000Z");
+      expect((await reset.client.list()).records).toEqual([]);
+      const secondReset = harness.reset();
+      expect(secondReset.clock.iso()).toBe(reset.clock.iso());
+      expect((await secondReset.client.list()).records).toEqual([]);
+    });
+
     it("starts each fixture empty with an identical clock and isolated state", async () => {
       const first = createFixture(options);
       const second = createFixture(options);

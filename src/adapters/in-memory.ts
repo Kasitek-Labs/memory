@@ -189,14 +189,6 @@ function actorKey(authorized: { actor: ActorRef; agentId?: string }): readonly (
   ];
 }
 
-function recordTimes(record: MemoryRecord): string {
-  return canonicalJson([
-    record.expiresAt,
-    record.validFrom,
-    record.validTo ?? null,
-    record.expiresAt,
-  ]);
-}
 
 export class InMemoryMemoryStore implements MemoryStore {
   private readonly heads = new Map<string, StoredHead>();
