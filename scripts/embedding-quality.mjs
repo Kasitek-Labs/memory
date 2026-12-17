@@ -646,6 +646,8 @@ async function runFailureModes(options) {
   options.schemas.push(setupB.schema);
   try {
     const slot = trial.records.find((record) => record.category === "appointment-preferences");
+    const failureQuery =
+      trial.queries.find((entry) => entry.id === "q-literal-friday") ?? query;
     const receipt = await setupB.client.remember(
       { category: slot.category, key: slot.key },
       slot.value,
@@ -653,18 +655,18 @@ async function runFailureModes(options) {
       "mem38-delayed-slot",
     );
     const lexicalBefore = await setupB.client.recall({
-      text: "friday afternoon",
+      text: failureQuery.text,
       mode: "lexical",
       limit: options.k,
     });
     const semanticBefore = await setupB.client.recall({
-      text: query.text,
+      text: failureQuery.text,
       mode: "semantic",
       limit: options.k,
     });
     await processAllJobs(setupB.store, setupB.instrumented.provider);
     const semanticAfter = await setupB.client.recall({
-      text: query.text,
+      text: failureQuery.text,
       mode: "semantic",
       limit: options.k,
     });
@@ -699,7 +701,7 @@ async function runFailureModes(options) {
     );
     await processAllJobs(setupB.store, setupB.instrumented.provider);
     const afterCorrect = await setupB.client.recall({
-      text: query.text,
+      text: failureQuery.text,
       mode: "semantic",
       limit: options.k,
     });
@@ -728,7 +730,7 @@ async function runFailureModes(options) {
     );
     await processAllJobs(setupB.store, setupB.instrumented.provider);
     const afterForget = await setupB.client.recall({
-      text: query.text,
+      text: failureQuery.text,
       mode: "semantic",
       limit: options.k,
     });
