@@ -1,0 +1,55 @@
+{
+  "name": "@kasitek/memory",
+  "version": "0.1.0",
+  "description": "Embeddable memory infrastructure for AI applications with scoped recall, correction and forgetting.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Kasitek-Labs/memory.git"
+  },
+  "homepage": "https://github.com/Kasitek-Labs/memory#readme",
+  "bugs": {
+    "url": "https://github.com/Kasitek-Labs/memory/issues"
+  },
+  "keywords": [
+    "memory",
+    "ai",
+    "agents",
+    "typescript",
+    "postgresql"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "check:boundaries": "node scripts/check-boundaries.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "node -e \"import('node:fs').then(fs => fs.rmSync('dist', { recursive: true, force: true }))\" && tsc -p tsconfig.json",
+    "test": "vitest run",
+    "pack:verify": "node scripts/verify-pack.mjs",
+    "verify": "pnpm check:boundaries && pnpm typecheck && pnpm build && pnpm test && pnpm pack:verify"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "packageManager": "pnpm@10.30.1"
+}
