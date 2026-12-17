@@ -33,14 +33,12 @@ try {
     throw new Error("Packed package must have no runtime dependencies");
   }
 
-  const checkScript = `
-    import { MEMORY_PACKAGE_NAME } from "@kasitek/memory";
-    if (MEMORY_PACKAGE_NAME !== "@kasitek/memory") {
-      throw new Error("Unexpected package export: " + MEMORY_PACKAGE_NAME);
-    }
-    console.log("verify-pack: OK (${tgzName})");
-  `;
-  execFileSync(process.execPath, ["--input-type=module", "-e", checkScript], {
+  // Run the committed consumer example using only the packed archive's public exports.
+  fs.copyFileSync(
+    path.join(ROOT, "examples", "scheduling.mjs"),
+    path.join(consumerDir, "scheduling.mjs"),
+  );
+  execFileSync(process.execPath, ["scheduling.mjs"], {
     cwd: consumerDir,
     stdio: "inherit",
   });
