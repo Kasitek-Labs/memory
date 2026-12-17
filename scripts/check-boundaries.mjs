@@ -6,7 +6,6 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const SRC_DIR = path.join(ROOT, "src");
 
 const FORBIDDEN_EXTERNAL_IMPORTS = [
-  /^pg$/,
   /^postgres$/,
   /^@prisma\//,
   /^prisma$/,
@@ -74,15 +73,36 @@ function main() {
   }
   for (const file of files) {
     const source = fs.readFileSync(file, "utf8");
+    const rel = path.relative(ROOT, file).split(path.sep).join("/");
+    const inPostgres = rel.startsWith("src/postgres/");
+    const inSqlite = rel.startsWith("src/sqlite/");
     for (const spec of extractSpecifiers(source)) {
+      if (spec === "pg") {
+        if (!inPostgres) {
+          errors.push(`${rel} imports pg outside src/postgres/`);
+        }
+        continue;
+      }
+      if (spec === "node:sqlite") {
+        if (!inSqlite) {
+          errors.push(`${rel} imports node:sqlite outside src/sqlite/`);
+        }
+        continue;
+      }
       if (!spec.startsWith(".") && !spec.startsWith("node:")) {
-        errors.push(`${path.relative(ROOT, file)} imports external module "${spec}"`);
+        errors.push(`${rel} imports external module "${spec}"`);
       }
       if (FORBIDDEN_EXTERNAL_IMPORTS.some((pattern) => pattern.test(spec))) {
-        errors.push(`${path.relative(ROOT, file)} imports forbidden driver "${spec}"`);
+        errors.push(`${rel} imports forbidden driver "${spec}"`);
       }
       if (spec.startsWith(".") && spec.includes("/test/")) {
-        errors.push(`${path.relative(ROOT, file)} imports test code "${spec}"`);
+        errors.push(`${rel} imports test code "${spec}"`);
+      }
+      if (!inPostgres && (spec.includes("/postgres/") || spec.includes("../postgres"))) {
+        errors.push(`${rel} imports PostgreSQL adapter code`);
+      }
+      if (!inSqlite && (spec.includes("/sqlite/") || spec.includes("../sqlite"))) {
+        errors.push(`${rel} imports SQLite adapter code`);
       }
     }
   }
