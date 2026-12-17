@@ -104,6 +104,13 @@ function main() {
       if (!inSqlite && (spec.includes("/sqlite/") || spec.includes("../sqlite"))) {
         errors.push(`${rel} imports SQLite adapter code`);
       }
+      if (
+        !rel.startsWith("src/embeddings/") &&
+        spec.startsWith(".") &&
+        (spec.includes("/embeddings/") || spec.includes("../embeddings"))
+      ) {
+        errors.push(`${rel} imports optional embedding provider code`);
+      }
     }
   }
   if (errors.length > 0) {
