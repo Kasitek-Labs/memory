@@ -20,6 +20,44 @@ Release gates enforced by the test: semantic and hybrid paraphrase recall must e
 
 A mutated correct case with a forbidden/foreign expected or returned ID must fail both fixture validation and the grader.
 
-## Real-provider evaluation (deferred)
+## Real-provider evaluation runner (MEM-38; credentials pending)
 
-Real embedding quality runs require selected provider credentials and pinned models. Reuse the same corpus semantics, pin the provider/model version in the report, and record recall@k, precision@k, no-match false positives, p95 latency, embedding cost and degraded reads separately from deterministic correctness. Do not change defaults from a trial that weakens isolation, stale/forgotten exclusion or no-match precision.
+`scripts/embedding-quality.mjs` runs the same frozen corpus against pgvector with an explicitly selected provider/model. It refuses to make provider calls when required configuration is missing: it prints a JSON `status: "blocked"` object listing missing inputs and exits `2`. Once a provider/model/dimensions, optional credential and `MEMORY_TEST_PGVECTOR_URL` are supplied:
+
+```sh
+# OpenAI-compatible provider (example; pin the model/dimensions for the trial)
+MEMORY_TEST_PGVECTOR_URL=postgres://user:pass@localhost:5433/memory \
+OPENAI_API_KEY=... \
+MEMORY_EMBEDDING_PROVIDER=openai \
+MEMORY_EMBEDDING_MODEL=text-embedding-3-small \
+MEMORY_EMBEDDING_MODEL_VERSION=text-embedding-3-small \
+MEMORY_EMBEDDING_DIMENSIONS=1536 \
+MEMORY_EMBEDDING_PRICE_PER_MILLION_TOKENS=0.02 \
+node scripts/embedding-quality.mjs --out benchmarks/results/provider-quality-openai.json
+
+# Google Gemini uses GEMINI_API_KEY or GOOGLE_API_KEY; Ollama needs no credential and defaults to http://127.0.0.1:11434
+node scripts/embedding-quality.mjs --provider google --model embed-001 --dimensions 768 --out benchmarks/results/provider-quality-google.json
+node scripts/embedding-quality.mjs --provider ollama --model nomic-embed-text --dimensions 768 --out benchmarks/results/provider-quality-ollama.json
+
+# Deterministic CI replay (no provider credential; uses fixture concepts)
+MEMORY_TEST_PGVECTOR_URL=postgres://user:pass@localhost:5433/memory \
+node scripts/embedding-quality.mjs --provider deterministic --out benchmarks/results/provider-quality-deterministic.json
+```
+
+Exit codes: `0` report passed every predeclared gate; `1` gate failed or evaluation errored; `2` blocked on missing configuration/credentials (no network calls).
+
+### Predeclared gates (defined before the trial)
+
+`semantic` and `hybrid` paraphrase recall must exceed `lexical`; `semantic` and `hybrid` no-match false positives must be `0`; unauthorized, stale and forgotten inclusions must be `0` across modes; main-corpus query failures and unexpected degraded reads must be `0`; and all failure-mode replays must pass. Deterministic defaults are never changed by a trial result. No production latency SLO is assumed from this trial.
+
+### Report fields
+
+The JSON report records pinned provider capabilities (`provider`, `model`, `modelVersion`, `dimensions`), `fixtureVersion`, `k`, `predeclaredGates`, per-mode `paraphraseRecall`, `microPrecision`/`microRecall`, `noMatchFalsePositives`, `unauthorizedInclusions`, `staleInclusions`, `forgottenInclusions`, p95 latency, embedding query calls/characters, setup/query characters, estimated tokens and USD cost (when a price per million tokens is supplied), per-case expected/returned IDs with safe per-case revision IDs (`returnedRevisions[].revision` as `g<generation>.r<revision>`), `failures` (technical/provider errors, separately from grading misses), `degradedReads` (separately), and `failureModes` replays:
+
+- unavailable provider fails required semantic recall with typed `provider_unavailable`; opt-in lexical fallback returns a live lexical match and reports a degraded read;
+- revoked category permission returns no entries with zero provider calls;
+- delayed index update keeps the live record visible lexically while semantic waits for indexing, then returns it after processing jobs;
+- stale correction returns only the corrected revision (`g1.r2`), never `g1.r1`;
+- forgotten record is hidden from semantic recall and inspect after cleanup.
+
+The deterministic test suite verifies the runner (including missing-credential blocking and all failure-mode replays) when `MEMORY_TEST_PGVECTOR_URL` is set.

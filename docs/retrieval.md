@@ -98,6 +98,8 @@ Lifecycle rules:
 
 Semantic/hybrid defaults are not changed by adding an index. Before adopting a real provider or changing defaults, compare lexical, semantic and hybrid on the same synthetic fixtures with pinned provider/model versions. Record recall@k, precision@k, no-match false positives, p95 latency, embedding cost and any degraded reads; require improved paraphrase recall with zero unauthorized, stale or forgotten results. The deterministic fixture in `evals/retrieval-paraphrase.json` runs in CI without credentials or a server.
 
+`scripts/embedding-quality.mjs` implements the MEM-38 provider evaluation over that fixture (OpenAI-compatible, Google Gemini, Ollama or deterministic CI mode). It blocks with exit code `2` when provider/model/dimensions, credentials or `MEMORY_TEST_PGVECTOR_URL` are missing, pins provider capabilities in the report, records per-case revision IDs and separately reports failures, degraded reads, embedding cost estimates and failure-mode replays (unavailable provider, revoked permission, delayed index, stale correction, forgotten record). See [`evals/README.md`](../evals/README.md#real-provider-evaluation-runner-mem-38-credentials-pending) for the reproducible commands and predeclared gates.
+
 ## Packed example and verification
 
 ```sh
