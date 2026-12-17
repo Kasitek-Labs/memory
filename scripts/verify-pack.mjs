@@ -42,6 +42,39 @@ try {
     cwd: consumerDir,
     stdio: "inherit",
   });
+  fs.copyFileSync(
+    path.join(ROOT, "examples", "persistence.mjs"),
+    path.join(consumerDir, "persistence.mjs"),
+  );
+  execFileSync(process.execPath, ["persistence.mjs", "--adapter", "memory"], {
+    cwd: consumerDir,
+    stdio: "inherit",
+  });
+  execFileSync(process.execPath, ["persistence.mjs", "--adapter", "sqlite"], {
+    cwd: consumerDir,
+    stdio: "inherit",
+  });
+  if (process.env.MEMORY_TEST_POSTGRES_URL) {
+    const rootPg = path.join(ROOT, "node_modules", "pg");
+    if (fs.existsSync(rootPg)) {
+      fs.symlinkSync(fs.realpathSync(rootPg), path.join(consumerDir, "node_modules", "pg"));
+    }
+    execFileSync(
+      process.execPath,
+      [
+        "persistence.mjs",
+        "--adapter",
+        "postgres",
+        "--url",
+        process.env.MEMORY_TEST_POSTGRES_URL,
+      ],
+      { cwd: consumerDir, stdio: "inherit" },
+    );
+  } else {
+    console.log(
+      "verify-pack: skipped packed PostgreSQL example (MEMORY_TEST_POSTGRES_URL not set)",
+    );
+  }
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }
