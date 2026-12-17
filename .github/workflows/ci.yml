@@ -47,3 +47,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm verify
+      - run: pnpm benchmark:smoke
+      - uses: actions/upload-artifact@v4
+        with:
+          name: memory-benchmark-smoke
+          path: benchmarks/results/smoke.json

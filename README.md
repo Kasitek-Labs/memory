@@ -47,6 +47,10 @@ Semantic and hybrid recall are opt-in per client through a `retrieval` binding. 
 
 The versioned deterministic paraphrase fixture lives in [`evals/retrieval-paraphrase.json`](evals/retrieval-paraphrase.json) and runs with `pnpm test test/retrieval-quality.test.ts` without a model or server. Real-provider quality runs are deferred until credentials/models are selected and pinned.
 
+## Benchmark
+
+`pnpm benchmark:smoke` runs the reproducible MEM-28 retrieval benchmark offline (plus PostgreSQL/pgvector when `MEMORY_TEST_POSTGRES_URL`/`MEMORY_TEST_PGVECTOR_URL` are set) and writes a result manifest with cold/warm p50/p95/p99 latency, concurrency, quality denominators, empty-expected false positives, failures, token estimates, hardware configuration and representative database plans. The full 1k/10k/100k baseline matrix is `pnpm benchmark --suite baseline`; see [`benchmarks/README.md`](benchmarks/README.md). CI runs the smoke manifest as an artifact.
+
 ## Persistence notes
 
 **SQLite**
