@@ -112,6 +112,67 @@ export interface CleanupSweepRequest {
 
 export type MemoryCleanupHook = (task: MemoryCleanupTask) => void | Promise<void>;
 
+
+export interface ImportedMemoryReceipt {
+  readonly actor: ActorRef;
+  readonly agentId?: string;
+  readonly operationId: string;
+  readonly kind: "remember" | "correct" | "forget";
+  readonly generation: number;
+  readonly revision: number;
+  readonly createdAt: string;
+  readonly status?: "pending" | "complete" | "failed-retryable";
+  readonly attempts?: number;
+  readonly completedAt?: string;
+  /**
+   * Canonical command inputs used to reproduce the replay digest. The value
+   * is the current revision value for the latest remember/correct receipt.
+   */
+  readonly replay?: {
+    readonly expected?: MemoryVersion;
+    readonly value?: unknown;
+    readonly source?: SourceRef;
+  };
+}
+
+export interface ImportedMemoryRecordRequest {
+  readonly scope: Scope;
+  readonly subject: SubjectRef;
+  readonly recordId: string;
+  readonly categoryId: string;
+  readonly categoryVersion: number;
+  readonly key: string;
+  readonly generation: number;
+  readonly revision: number;
+  readonly state: "active" | "forgotten" | "expired";
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly current?: {
+    readonly value: unknown;
+    readonly source: SourceRef;
+    readonly actor: ActorRef;
+    readonly recordedAt: string;
+    readonly validFrom: string;
+    readonly validTo?: string;
+    readonly expiresAt: string;
+  };
+  readonly receipt?: ImportedMemoryReceipt;
+  readonly pendingCleanup?: {
+    readonly kind: "forget" | "expire";
+    readonly attempts: number;
+    readonly createdAt: string;
+    readonly retryAt?: string;
+  };
+  readonly erasedAt?: string;
+}
+
+export interface ImportedMemoryRecordResult {
+  readonly recordId: string;
+  readonly generation: number;
+  readonly revision: number;
+  readonly inserted: boolean;
+}
+
 export interface MemoryStore {
   remember(request: ScopedRememberRequest): Promise<MemoryReceipt>;
   correct(request: ScopedCorrectRequest): Promise<MemoryReceipt>;
@@ -122,6 +183,8 @@ export interface MemoryStore {
   deletionStatus(
     request: ScopedDeletionStatusRequest,
   ): Promise<DeletionReceipt | undefined>;
+  /** Offline migration/restore support implemented by persistent adapters. */
+  importRecord?(request: ImportedMemoryRecordRequest): Promise<ImportedMemoryRecordResult>;
   sweep?(request: CleanupSweepRequest): Promise<{
     readonly expired: number;
     readonly processed: number;
