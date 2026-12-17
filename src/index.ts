@@ -8,4 +8,5 @@ export * from "./categories/registry.js";
 export * from "./retrieval/text.js";
 export * from "./retrieval/ranking.js";
 export * from "./adapters/in-memory.js";
+export * from "./lifecycle/transitions.js";
 export * from "./client/memory-client.js";

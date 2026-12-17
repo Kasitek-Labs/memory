@@ -5,6 +5,7 @@ import {
   createInMemoryMemoryStore,
   createMemoryClient,
 } from "../src/index.js";
+import { createSpyStore } from "./support/spy.js";
 import {
   FakeClock,
   TestAuthorizer,
@@ -25,9 +26,11 @@ function fixture(options: { cleanup?: () => void | Promise<void> } = {}) {
   const authorizer = new TestAuthorizer({
     rules: customerAppointmentRules(actors.dispatch),
   });
-  const store = createInMemoryMemoryStore({
+  const innerStore = createInMemoryMemoryStore({
     ...(options.cleanup ? { cleanup: options.cleanup } : {}),
   });
+  const spy = createSpyStore(innerStore);
+  const store = spy.store;
   const client = createMemoryClient({
     store,
     clock,
@@ -35,7 +38,7 @@ function fixture(options: { cleanup?: () => void | Promise<void> } = {}) {
     authorizer,
     identity: identityFor(actors.dispatch, subjects.customer42, { agentId: "dispatch" }),
   });
-  return { clock, registry, authorizer, store, client };
+  return { clock, registry, authorizer, store, innerStore, spy, client };
 }
 
 describe("MEM-10/MEM-11 in-memory lifecycle", () => {
@@ -342,6 +345,34 @@ describe("MEM-10/MEM-11 in-memory lifecycle", () => {
     expect(result.items[0]?.category).toBe("appointment-preferences");
     const all = await client.list();
     expect(all.records).toHaveLength(2);
+  });
+
+  it("rejects missing or blank operation ids before touching the adapter", async () => {
+    const { client, spy, clock } = fixture();
+    const created = await client.remember(
+      preferredSlotTarget,
+      slotValue("thursday", "morning"),
+      fixtureSource("evt-1"),
+      "op-valid",
+    );
+    const before = spy.total();
+    await expect(
+      client.remember(preferredSlotTarget, slotValue("friday", "morning"), fixtureSource("evt-2"), "   "),
+    ).rejects.toMatchObject({ code: "validation_error" });
+    await expect(
+      client.correct(
+        created.id,
+        { generation: 1, revision: 1 },
+        slotValue("friday", "morning"),
+        fixtureSource("evt-2"),
+        "",
+      ),
+    ).rejects.toMatchObject({ code: "validation_error" });
+    await expect(
+      client.forget(created.id, { generation: 1, revision: 1 }, ""),
+    ).rejects.toMatchObject({ code: "validation_error" });
+    expect(spy.total()).toBe(before);
+    void clock;
   });
 
   it("exposes deletion status only for authorized subjects", async () => {

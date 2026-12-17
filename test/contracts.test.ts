@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   MemoryValidationError,
   canonicalJson,
+  deriveRecordId,
   validateActorRef,
   validateMemoryRecord,
   validateScope,
@@ -99,5 +100,37 @@ describe("MEM-03 actor, subject and versioned records", () => {
     expect(canonicalJson(["a", "b:c"])).not.toBe(canonicalJson(["a:b", "c"]));
     expect(canonicalJson({ b: 1, a: 2 })).toBe(canonicalJson({ a: 2, b: 1 }));
     expect(() => canonicalJson({ n: Number.NaN })).toThrow(MemoryValidationError);
+  });
+
+  it("derives stable record identities from tuples with delimiters and environment separation", () => {
+    const category = "appointment-preferences";
+    const key = "preferred-slot";
+    const first = deriveRecordId(
+      { ...scope, tenantId: "a:b", projectId: "c" },
+      subject,
+      category,
+      key,
+    );
+    const second = deriveRecordId(
+      { ...scope, tenantId: "a", projectId: "b:c" },
+      subject,
+      category,
+      key,
+    );
+    expect(first).not.toBe(second);
+    expect(first).toBe(
+      deriveRecordId({ ...scope, tenantId: "a:b", projectId: "c" }, subject, category, key),
+    );
+    const testEnv = deriveRecordId(scope, { type: "customer", id: "c:42" }, category, key);
+    const prodEnv = deriveRecordId(
+      { ...scope, environment: "production" },
+      { type: "customer", id: "c:42" },
+      category,
+      key,
+    );
+    expect(testEnv).not.toBe(prodEnv);
+    expect(testEnv).toBe(
+      deriveRecordId(scope, { type: "customer", id: "c:42" }, category, key),
+    );
   });
 });

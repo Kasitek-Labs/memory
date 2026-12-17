@@ -42,6 +42,14 @@ import {
   validateVersion,
 } from "../validation/validate.js";
 import { extractDistinctTerms, matchedTermCount } from "../retrieval/text.js";
+import {
+  assertExpectedVersion,
+  assertSourceNotBackdated,
+  isRecordExpiredAt,
+  isRecordRecallableAt,
+  nextCorrectionVersion,
+  nextCreateVersion,
+} from "../lifecycle/transitions.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_DEDUP_WINDOW_MS = DAY_MS;
@@ -140,9 +148,7 @@ function parseMs(iso: string): number {
 }
 
 function isPhysicallyExpired(record: MemoryRecord, nowMs: number): boolean {
-  if (nowMs >= parseMs(record.expiresAt)) return true;
-  if (record.validTo !== undefined && nowMs >= parseMs(record.validTo)) return true;
-  return false;
+  return isRecordExpiredAt(record, nowMs);
 }
 
 function isVisible(
@@ -151,13 +157,7 @@ function isVisible(
   nowMs: number,
 ): boolean {
   if (head.state !== "active" || !head.current || !grant) return false;
-  if (grant.retentionDays !== undefined) {
-    const capMs = parseMs(head.current.recordedAt) + grant.retentionDays * DAY_MS;
-    if (nowMs >= capMs) return false;
-  }
-  if (nowMs < parseMs(head.current.validFrom)) return false;
-  if (isPhysicallyExpired(head.current, nowMs)) return false;
-  return true;
+  return isRecordRecallableAt(head.current, nowMs, grant.retentionDays);
 }
 
 function receiptLedgerKey(
@@ -315,8 +315,9 @@ export class InMemoryMemoryStore implements MemoryStore {
     nowMs: number,
   ): void {
     if (head.state !== "active" || !head.current || grant?.retentionDays === undefined) return;
-    const capMs = parseMs(head.current.recordedAt) + grant.retentionDays * DAY_MS;
-    if (nowMs >= capMs) this.moveHeadToInactive(head, "expired", nowMs);
+    if (isRecordExpiredAt(head.current, nowMs, grant.retentionDays)) {
+      this.moveHeadToInactive(head, "expired", nowMs);
+    }
   }
 
   private moveHeadToInactive(
@@ -449,8 +450,11 @@ export class InMemoryMemoryStore implements MemoryStore {
       this.heads.set(recordId, head);
       this.idsByLogicalKey.set(key, recordId);
     }
-    const generation = head.generation + 1;
-    const revision = head.revision + 1;
+    const nextVersion = nextCreateVersion(
+      head ? { status: head.state, generation: head.generation, revision: head.revision } : undefined,
+    );
+    const generation = nextVersion.generation;
+    const revision = nextVersion.revision;
     const record = this.buildRecord(
       head,
       generation,
@@ -515,22 +519,13 @@ export class InMemoryMemoryStore implements MemoryStore {
     if (!isVisible(head, grant, nowMs) || !head.current) {
       throw new MemoryNotFoundError();
     }
-    if (
-      expected.generation !== head.generation ||
-      expected.revision !== head.revision
-    ) {
-      throw new MemoryConflictError("stale_version");
-    }
-    const currentSourceTime = head.current.source.occurredAt;
-    if (
-      currentSourceTime !== undefined &&
-      request.source.occurredAt !== undefined &&
-      parseMs(request.source.occurredAt) < parseMs(currentSourceTime)
-    ) {
-      throw new MemoryConflictError("backdated_source");
-    }
+    const correctionVersion = nextCorrectionVersion(
+      { status: head.state, generation: head.generation, revision: head.revision },
+      expected,
+    );
+    assertSourceNotBackdated(head.current.source, request.source);
     head.history.push({ ...head.current, validTo: now });
-    const revision = head.revision + 1;
+    const revision = correctionVersion.revision;
     const next = this.buildRecord(
       head,
       head.generation,
@@ -583,12 +578,7 @@ export class InMemoryMemoryStore implements MemoryStore {
     );
     this.expireIfRetentionElapsed(head, grant, nowMs);
     if (!isVisible(head, grant, nowMs)) throw new MemoryNotFoundError();
-    if (
-      expected.generation !== head.generation ||
-      expected.revision !== head.revision
-    ) {
-      throw new MemoryConflictError("stale_version");
-    }
+    assertExpectedVersion(head, expected);
     const version: MemoryVersion = {
       generation: head.generation,
       revision: head.revision,
