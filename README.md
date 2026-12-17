@@ -2,7 +2,7 @@
 
 Embeddable memory infrastructure for AI applications. Applications control what agents remember across sessions, who can recall it, and when it should be corrected or forgotten.
 
-**Status** — Persistent library milestone. This repository contains an unpublished TypeScript package with in-memory, SQLite and PostgreSQL adapters and deterministic tests. No package has been released to a registry, and managed Runtime/Agents integration, embeddings, graph retrieval and extraction are not implemented yet.
+**Status** — Retrieval milestone. This repository contains an unpublished TypeScript package with in-memory, SQLite and PostgreSQL adapters, optional embedding providers, semantic/hybrid retrieval and an optional pgvector index adapter with deterministic tests. No package has been released to a registry, and managed Runtime/Agents integration, graph retrieval, external memory integrations and extraction are not implemented yet.
 
 ## Try the examples
 
@@ -23,17 +23,29 @@ The persistence example runs the same Thursday → Friday → forget flow agains
 # PostgreSQL example (install the optional pg peer dependency first with `pnpm add pg`)
 MEMORY_TEST_POSTGRES_URL=postgres://user:pass@localhost:5432/memory \
   node examples/persistence.mjs --adapter postgres --url "$MEMORY_TEST_POSTGRES_URL"
+
+# Optional pgvector semantic/hybrid example
+MEMORY_TEST_PGVECTOR_URL=postgres://user:pass@localhost:5433/memory \
+  node examples/retrieval.mjs --url "$MEMORY_TEST_PGVECTOR_URL"
 ```
 
-`pnpm verify` runs boundary checks, strict type checking, the build, tests, and packed-archive consumer checks for the in-memory and SQLite examples; the packed PostgreSQL example also runs when `MEMORY_TEST_POSTGRES_URL` is set.
+`pnpm verify` runs boundary checks, strict type checking, the build, tests, and packed-archive consumer checks for the in-memory and SQLite examples; packed PostgreSQL and pgvector examples also run when `MEMORY_TEST_POSTGRES_URL` and `MEMORY_TEST_PGVECTOR_URL` are set.
 
 ## Packages and exports
 
-- `@kasitek/memory` — contracts, validation, categories, authorization/client, ranking and the in-memory reference adapter. No database driver is loaded by this entry point.
+- `@kasitek/memory` — contracts, validation, categories, authorization/client, exact/lexical/semantic/hybrid ranking and the in-memory reference adapter. No database driver or embedding provider is loaded by this entry point.
 - `@kasitek/memory/sqlite` — file-backed SQLite adapter using Node's built-in `node:sqlite`. It applies versioned migrations, serializes writers with `BEGIN IMMEDIATE`, and uses bounded busy retries.
 - `@kasitek/memory/postgres` — PostgreSQL adapter with an optional `pg` peer dependency. It provides schema-qualified versioned migrations with advisory locking, atomic revisions/receipts, scoped recall and cleanup leases.
+- `@kasitek/memory/embeddings` — optional embedding interfaces and adapters: deterministic fake, OpenAI-compatible, Google Gemini and Ollama, with capabilities, timeout/cancellation and typed errors.
+- `@kasitek/memory/pgvector` — optional PostgreSQL + pgvector semantic store/index lifecycle. It extends the PostgreSQL adapter, queues index jobs transactionally, conditionally installs embeddings for live revisions, isolates model versions/dimensions, supports parity-gated rebuilds and applies erasure markers to vectors during restore.
 
 The host binds a verified scope, actor, agent and subject before creating a client. Every call asks the host-supplied authorizer for a bounded scope and passes that scope to the adapter. Source references are only exposed when the authorizer grants `sourceVisible`.
+
+## Retrieval notes
+
+Semantic and hybrid recall are opt-in per client through a `retrieval` binding. Existing calls without `mode` keep their exact and lexical behavior. Remote query-text egress requires explicit `allowRemoteQueryText: true`; optional lexical fallback must be configured and is reported as `degraded`. Denied categories, empty queries, unsupported modes and pre-aborted calls make zero provider calls. See [`docs/retrieval.md`](docs/retrieval.md) for modes, RRF fusion, provider policy, pgvector lifecycle, rebuilds and evaluation guidance.
+
+The versioned deterministic paraphrase fixture lives in [`evals/retrieval-paraphrase.json`](evals/retrieval-paraphrase.json) and runs with `pnpm test test/retrieval-quality.test.ts` without a model or server. Real-provider quality runs are deferred until credentials/models are selected and pinned.
 
 ## Persistence notes
 
@@ -48,11 +60,12 @@ The host binds a verified scope, actor, agent and subject before creating a clie
 - Tested with PostgreSQL 17. The configured role needs privileges to create the chosen schema and tables.
 - Migrations are versioned and checksummed, run in transactions, and coordinate concurrent runners with a PostgreSQL advisory lock.
 - Use `await store.migrate()` or the default lazy auto-migration. The `pg` dependency is only loaded through this subpath.
+- pgvector installations additionally need the `vector` extension available (and create/usage privileges or a preinstalled extension). Unavailable extensions produce a typed `vector_extension_unavailable` retrieval error; plain PostgreSQL adapters are unaffected.
 
-Both persistent adapters expose `sweep()` for resumable cleanup, plus `exportErasures()`, `applyErasureJournal()` and `verifyRestore()` for offline restore verification. See [`docs/restore.md`](docs/restore.md) for the backup and erasure-journal restore procedure.
+Both persistent adapters expose `sweep()` for resumable cleanup, plus `exportErasures()`, `applyErasureJournal()` and `verifyRestore()` for offline restore verification. The pgvector adapter extends restore verification to check removed vector entries. See [`docs/restore.md`](docs/restore.md) for the backup and erasure-journal restore procedure.
 
 ## Testing
 
-`pnpm test` runs the deterministic suite. PostgreSQL integration tests run when `MEMORY_TEST_POSTGRES_URL` points at a disposable test database; CI provisions PostgreSQL 17 for this.
+`pnpm test` runs the deterministic suite. PostgreSQL integration tests run when `MEMORY_TEST_POSTGRES_URL` points at a disposable test database (plain PostgreSQL 17 for migrations, concurrency, restore and extension-unavailable coverage). pgvector integration tests run when `MEMORY_TEST_PGVECTOR_URL` points at a disposable database whose server provides `pgvector`; CI provisions both services.
 
 Read [LICENSE](LICENSE) for the MIT license.

@@ -44,10 +44,11 @@ if (!verdict.verified) {
 await restored.close();
 ```
 
-`verifyRestore()` fails if markers are not applied, erased generations still have value copies, an erased generation is still active, or the journal has a missing interval. Only reopen reads after it returns `verified: true`.
+`verifyRestore()` fails if markers are not applied, erased generations still have value copies, an erased generation is still active, or the journal has a missing interval. For `@kasitek/memory/pgvector` stores it also fails while any erased generation still has matching `vector_entries` (reported as `remainingVectors` and a problem message). `applyErasureJournal()` removes those vector entries before reads reopen. Only reopen reads after it returns `verified: true`.
 
-5. Scan the restored schema for the synthetic canary value used in the drill to confirm no value-bearing copy remains in `revisions`.
-6. Record the backup timestamp, journal checkpoint, applied marker count, verification result and operator in the release record.
+5. Scan the restored schema for the synthetic canary value used in the drill to confirm no value-bearing copy remains in `revisions` (and, for pgvector stores, confirm `vector_entries` has no matching record generation).
+6. For pgvector stores, back up and restore `vector_indexes`, `vector_entries` and `vector_index_jobs` with the base tables. Apply the erasure journal and pass `verifyRestore()` before reopening reads or processing/rebuilding vector index jobs; rebuilds must never publish erased generations.
+7. Record the backup timestamp, journal checkpoint, applied marker count, verification result and operator in the release record.
 
 ## SQLite restore drill
 
