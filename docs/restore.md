@@ -71,6 +71,59 @@ await restored.close();
 
 4. Scan the restored file for the canary value in `revisions.value_json` and confirm `verifyRestore()` reports `remainingValues: 0`.
 
+
+## Offline legacy import
+
+`SqlMemoryStore` (and therefore the SQLite, PostgreSQL and pgvector adapters) exposes `importRecord(request)` for offline migrations from another record store. Regular writes must still use `createMemoryClient`; this hook only recreates a pre-cutover snapshot.
+
+- An `active` snapshot supplies the current revision payload, timestamps, actor and source.
+- A `forgotten` or `expired` snapshot **must not** carry a value. Supply `erasedAt`, a pending `cleanup` task when cleanup has not completed, and the latest receipt with replay inputs.
+- A supplied receipt is stored with a digest computed from the same command inputs a future client replay sends. Repeating the same operation id with the same payload therefore returns the imported receipt; reusing it with different input conflicts.
+- Repeating the identical import returns `{ inserted: false }` and does not duplicate the head, revision, receipt, cleanup task or erasure marker. A differing snapshot for an existing record id fails.
+- Record ids are used as supplied. Callers migrating into `@kasitek/memory` must verify they match the library's derived id for the same scope, subject, category and key before importing.
+
+Example for an active record:
+
+```js
+import { createSqliteMemoryStore } from "@kasitek/memory/sqlite";
+
+const store = createSqliteMemoryStore({ databasePath: "/var/lib/app/memory.sqlite" });
+await store.importRecord({
+  scope: { tenantId: "north", projectId: "operations", environment: "production", namespace: "field" },
+  subject: { type: "customer", id: "c42" },
+  recordId: "mem_...",
+  categoryId: "appointment-preferences",
+  categoryVersion: 1,
+  key: "preferred-slot",
+  generation: 1,
+  revision: 1,
+  state: "active",
+  createdAt: "2026-12-17T10:00:00.000Z",
+  updatedAt: "2026-12-17T10:00:00.000Z",
+  current: {
+    value: { weekday: "thursday", period: "morning", timeZone: "Africa/Johannesburg" },
+    source: { type: "conversation-event", id: "evt-1" },
+    actor: { kind: "user", id: "employee-7" },
+    recordedAt: "2026-12-17T10:00:00.000Z",
+    validFrom: "2026-12-17T10:00:00.000Z",
+    expiresAt: "2027-03-17T10:00:00.000Z"
+  },
+  receipt: {
+    actor: { kind: "user", id: "employee-7" },
+    operationId: "op-1",
+    kind: "remember",
+    generation: 1,
+    revision: 1,
+    createdAt: "2026-12-17T10:00:00.000Z",
+    replay: {
+      value: { weekday: "thursday", period: "morning", timeZone: "Africa/Johannesburg" },
+      source: { type: "conversation-event", id: "evt-1" }
+    }
+  }
+});
+await store.close();
+```
+
 ## Rollback
 
 Never delete a live Memory schema to roll back an application. Keep the schema compatible, disable new writes if needed, preserve deletion markers and receipts, and roll back only to a build that understands the current schema version. Restores that cannot establish full erasure coverage stay offline until reconciled.

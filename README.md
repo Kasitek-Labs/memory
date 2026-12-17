@@ -66,7 +66,7 @@ The versioned deterministic paraphrase fixture lives in [`evals/retrieval-paraph
 - Use `await store.migrate()` or the default lazy auto-migration. The `pg` dependency is only loaded through this subpath.
 - pgvector installations additionally need the `vector` extension available (and create/usage privileges or a preinstalled extension). Unavailable extensions produce a typed `vector_extension_unavailable` retrieval error; plain PostgreSQL adapters are unaffected.
 
-Both persistent adapters expose `sweep()` for resumable cleanup, plus `exportErasures()`, `applyErasureJournal()` and `verifyRestore()` for offline restore verification. The pgvector adapter extends restore verification to check removed vector entries. See [`docs/restore.md`](docs/restore.md) for the backup and erasure-journal restore procedure.
+Both persistent adapters expose `sweep()` for resumable cleanup, plus `exportErasures()`, `applyErasureJournal()` and `verifyRestore()` for offline restore verification. They also expose an idempotent `importRecord()` snapshot hook for offline legacy migrations; it preserves an active head/revision and latest replayable receipt, and refuses to accept a value for a forgotten or expired head. The pgvector adapter extends restore verification to check removed vector entries. See [`docs/restore.md`](docs/restore.md) for the backup, import and erasure-journal restore procedure.
 
 ## Testing
 

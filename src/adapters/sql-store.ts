@@ -8,6 +8,9 @@ import {
 } from "../contracts/errors.js";
 import type {
   CandidateResult,
+  ImportedMemoryReceipt,
+  ImportedMemoryRecordRequest,
+  ImportedMemoryRecordResult,
   MemoryCleanupHook,
   MemoryStore,
   ScopedCorrectRequest,
@@ -58,11 +61,14 @@ import {
 import { extractDistinctTerms, matchedTermCount } from "../retrieval/text.js";
 import { canonicalJson, jsonClone } from "../validation/canonical.js";
 import {
+  validateActorRef,
   validateIsoInstant,
   validateOperationId,
   validatePositiveNumber,
   validateRecordId,
+  validateScope,
   validateSourceRef,
+  validateSubjectRef,
   validateVersion,
 } from "../validation/validate.js";
 import type { SqlDriver, SqlSession, SqlValue } from "./sql-driver.js";
@@ -1203,6 +1209,357 @@ export class SqlMemoryStore implements MemoryStore, ErasureJournalStore {
       return rows[0]
         ? (jsonClone(receiptFromRow(rows[0])) as DeletionReceipt)
         : undefined;
+    });
+  }
+
+  /**
+   * Offline migration/restore hook. Inserts a legacy head, its current
+   * revision (never a forgotten value), optional erasure fence/cleanup task
+   * and one replayable receipt. Repeating the same snapshot is idempotent.
+   */
+  async importRecord(
+    request: ImportedMemoryRecordRequest,
+  ): Promise<ImportedMemoryRecordResult> {
+    const scope = validateScope(request.scope);
+    const subject = validateSubjectRef(request.subject);
+    const recordId = validateRecordId(request.recordId);
+    if (typeof request.categoryId !== "string" || request.categoryId.trim().length === 0) {
+      throw new MemoryValidationError("Invalid imported record", [
+        "categoryId: must be a non-blank string",
+      ]);
+    }
+    if (typeof request.key !== "string" || request.key.trim().length === 0) {
+      throw new MemoryValidationError("Invalid imported record", [
+        "key: must be a non-blank string",
+      ]);
+    }
+    for (const [field, value] of [
+      ["categoryVersion", request.categoryVersion],
+      ["generation", request.generation],
+      ["revision", request.revision],
+    ] as const) {
+      if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1) {
+        throw new MemoryValidationError("Invalid imported record", [
+          `${field}: must be a positive integer`,
+        ]);
+      }
+    }
+    if (!["active", "forgotten", "expired"].includes(request.state)) {
+      throw new MemoryValidationError("Invalid imported record", ["state: invalid value"]);
+    }
+    const createdAt = validateIsoInstant(request.createdAt, "createdAt");
+    const updatedAt = validateIsoInstant(request.updatedAt, "updatedAt");
+    if (request.state === "active" && !request.current) {
+      throw new MemoryValidationError("Invalid imported record", [
+        "current: required for an active record",
+      ]);
+    }
+    if (request.state !== "active" && request.current) {
+      throw new MemoryValidationError("Invalid imported record", [
+        "current: must not carry a value for a forgotten or expired record",
+      ]);
+    }
+    let current: {
+      value: unknown;
+      source: SourceRef;
+      actor: ReturnType<typeof validateActorRef>;
+      recordedAt: string;
+      validFrom: string;
+      validTo?: string;
+      expiresAt: string;
+    } | undefined;
+    if (request.current) {
+      canonicalJson(request.current.value, "current.value");
+      const source = validateSourceRef(request.current.source);
+      const actor = validateActorRef(request.current.actor);
+      const recordedAt = validateIsoInstant(request.current.recordedAt, "current.recordedAt");
+      const validFrom = validateIsoInstant(request.current.validFrom, "current.validFrom");
+      const validTo =
+        request.current.validTo !== undefined
+          ? validateIsoInstant(request.current.validTo, "current.validTo")
+          : undefined;
+      const expiresAt = validateIsoInstant(request.current.expiresAt, "current.expiresAt");
+      current = {
+        value: request.current.value,
+        source,
+        actor,
+        recordedAt,
+        validFrom,
+        expiresAt,
+        ...(validTo !== undefined ? { validTo } : {}),
+      };
+    }
+    let receipt: ImportedMemoryReceipt | undefined;
+    if (request.receipt) {
+      const candidate = request.receipt;
+      const operationId = validateOperationId(candidate.operationId);
+      if (!["remember", "correct", "forget"].includes(candidate.kind)) {
+        throw new MemoryValidationError("Invalid imported receipt", ["kind: invalid value"]);
+      }
+      const receiptCreatedAt = validateIsoInstant(candidate.createdAt, "receipt.createdAt");
+      if (candidate.generation !== request.generation || candidate.revision !== request.revision) {
+        throw new MemoryValidationError("Invalid imported receipt", [
+          "generation/revision: must match the imported head",
+        ]);
+      }
+      const receiptActor = validateActorRef(candidate.actor);
+      if (
+        candidate.status !== undefined &&
+        !["pending", "complete", "failed-retryable"].includes(candidate.status)
+      ) {
+        throw new MemoryValidationError("Invalid imported receipt", ["status: invalid value"]);
+      }
+      const attempts = candidate.attempts ?? 0;
+      if (!Number.isSafeInteger(attempts) || attempts < 0) {
+        throw new MemoryValidationError("Invalid imported receipt", [
+          "attempts: must be a non-negative integer",
+        ]);
+      }
+      const completedAt =
+        candidate.completedAt !== undefined
+          ? validateIsoInstant(candidate.completedAt, "receipt.completedAt")
+          : undefined;
+      if (!candidate.replay) {
+        throw new MemoryValidationError("Invalid imported receipt", [
+          "replay: command inputs are required",
+        ]);
+      }
+      if (candidate.replay.expected !== undefined) {
+        validateVersion(candidate.replay.expected, "replay.expected");
+      }
+      if (candidate.replay.source !== undefined) {
+        validateSourceRef(candidate.replay.source);
+      }
+      receipt = {
+        actor: receiptActor,
+        ...(candidate.agentId !== undefined ? { agentId: candidate.agentId } : {}),
+        operationId,
+        kind: candidate.kind,
+        generation: candidate.generation,
+        revision: candidate.revision,
+        createdAt: receiptCreatedAt,
+        ...(candidate.status !== undefined ? { status: candidate.status } : {}),
+        attempts,
+        ...(completedAt !== undefined ? { completedAt } : {}),
+        replay: {
+          ...(candidate.replay.expected !== undefined
+            ? { expected: validateVersion(candidate.replay.expected, "replay.expected") }
+            : {}),
+          ...(candidate.replay.value !== undefined
+            ? { value: candidate.replay.value }
+            : {}),
+          ...(candidate.replay.source !== undefined
+            ? { source: validateSourceRef(candidate.replay.source) }
+            : {}),
+        },
+      };
+    }
+    let pendingCleanup: ImportedMemoryRecordRequest["pendingCleanup"];
+    if (request.pendingCleanup) {
+      const cleanup = request.pendingCleanup;
+      if (!["forget", "expire"].includes(cleanup.kind)) {
+        throw new MemoryValidationError("Invalid imported cleanup", ["kind: invalid value"]);
+      }
+      if (!Number.isSafeInteger(cleanup.attempts) || cleanup.attempts < 0) {
+        throw new MemoryValidationError("Invalid imported cleanup", [
+          "attempts: must be a non-negative integer",
+        ]);
+      }
+      const cleanupCreatedAt = validateIsoInstant(cleanup.createdAt, "pendingCleanup.createdAt");
+      const retryAt =
+        cleanup.retryAt !== undefined
+          ? validateIsoInstant(cleanup.retryAt, "pendingCleanup.retryAt")
+          : cleanupCreatedAt;
+      pendingCleanup = {
+        kind: cleanup.kind,
+        attempts: cleanup.attempts,
+        createdAt: cleanupCreatedAt,
+        retryAt,
+      };
+    }
+    const erasedAt =
+      request.erasedAt !== undefined
+        ? validateIsoInstant(request.erasedAt, "erasedAt")
+        : undefined;
+
+    return this.withTransaction(async (tx) => {
+      const partition = await this.getOrCreatePartition(
+        tx,
+        this.storeId,
+        scope,
+        subject,
+        createdAt,
+      );
+      const existing = await this.getHeadByRecordId(tx, partition.partition_id, recordId);
+      if (existing) {
+        if (
+          existing.category !== request.categoryId ||
+          existing.key !== request.key ||
+          existing.category_version !== request.categoryVersion ||
+          existing.state !== request.state ||
+          existing.generation !== request.generation ||
+          existing.revision !== request.revision
+        ) {
+          throw new MemoryValidationError("Import conflict", [
+            `record "${recordId}" already exists with different state`,
+          ]);
+        }
+        return {
+          recordId,
+          generation: existing.generation,
+          revision: existing.revision,
+          inserted: false,
+        };
+      }
+      const logical = await this.getHeadByLogicalKey(
+        tx,
+        partition.partition_id,
+        request.categoryId,
+        request.key,
+      );
+      if (logical) {
+        throw new MemoryValidationError("Import conflict", [
+          `logical key "${request.categoryId}/${request.key}" already has record "${logical.record_id}"`,
+        ]);
+      }
+      await tx.execute(
+        `INSERT INTO heads(partition_id, category, key, record_id, category_version,
+           state, generation, revision, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          partition.partition_id,
+          request.categoryId,
+          request.key,
+          recordId,
+          request.categoryVersion,
+          request.state,
+          request.generation,
+          request.revision,
+          createdAt,
+          updatedAt,
+        ],
+      );
+      if (current) {
+        await tx.execute(
+          `INSERT INTO revisions(partition_id, record_id, generation, revision, category_version,
+             value_json, source_json, actor_json, recorded_at, valid_from, valid_to, expires_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            partition.partition_id,
+            recordId,
+            request.generation,
+            request.revision,
+            request.categoryVersion,
+            JSON.stringify(current.value),
+            JSON.stringify(current.source),
+            JSON.stringify(current.actor),
+            current.recordedAt,
+            current.validFrom,
+            current.validTo ?? null,
+            current.expiresAt,
+          ],
+        );
+      }
+      if (request.state !== "active" && erasedAt !== undefined) {
+        await tx.execute(
+          `INSERT INTO erasures(partition_id, record_id, generation, deleted_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(partition_id, record_id, generation) DO NOTHING`,
+          [partition.partition_id, recordId, request.generation, erasedAt],
+        );
+      }
+      if (pendingCleanup) {
+        const taskId = `import:${this.storeId}:${recordId}:${request.generation}:${pendingCleanup.kind}`;
+        await tx.execute(
+          `INSERT INTO cleanup(task_id, partition_id, record_id, generation, kind, attempts,
+             retry_at, lease_until, failure_code, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)`,
+          [
+            taskId,
+            partition.partition_id,
+            recordId,
+            request.generation,
+            pendingCleanup.kind,
+            pendingCleanup.attempts,
+            pendingCleanup.retryAt ?? pendingCleanup.createdAt,
+            pendingCleanup.createdAt,
+          ],
+        );
+      }
+      if (receipt) {
+        const ledgerActor = actorKey({
+          actor: receipt.actor,
+          ...(receipt.agentId !== undefined ? { agentId: receipt.agentId } : {}),
+        });
+        let digest: string;
+        if (receipt.kind === "remember") {
+          if (receipt.replay?.source === undefined || receipt.replay.value === undefined) {
+            throw new MemoryValidationError("Invalid imported receipt", [
+              "replay.source and replay.value are required for remember",
+            ]);
+          }
+          digest = await this.commandDigest(tx, "remember", {
+            partition: partitionKey(scope, subject),
+            actor: ledgerActor,
+            categoryId: request.categoryId,
+            categoryVersion: request.categoryVersion,
+            key: request.key,
+            value: receipt.replay.value,
+            source: receipt.replay.source,
+          });
+        } else if (receipt.kind === "correct") {
+          if (
+            receipt.replay?.expected === undefined ||
+            receipt.replay.source === undefined ||
+            receipt.replay.value === undefined
+          ) {
+            throw new MemoryValidationError("Invalid imported receipt", [
+              "replay.expected, replay.value and replay.source are required for correct",
+            ]);
+          }
+          digest = await this.commandDigest(tx, "correct", {
+            recordId,
+            expected: receipt.replay.expected,
+            value: receipt.replay.value,
+            source: receipt.replay.source,
+          });
+        } else {
+          if (receipt.replay?.expected === undefined) {
+            throw new MemoryValidationError("Invalid imported receipt", [
+              "replay.expected is required for forget",
+            ]);
+          }
+          digest = await this.commandDigest(tx, "forget", {
+            recordId,
+            expected: receipt.replay.expected,
+          });
+        }
+        await tx.execute(
+          `INSERT INTO receipts(partition_id, actor_key, operation_id, kind, digest,
+             record_id, generation, revision, status, attempts, completed_at, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            partition.partition_id,
+            ledgerActor,
+            receipt.operationId,
+            receipt.kind,
+            digest,
+            recordId,
+            receipt.generation,
+            receipt.revision,
+            receipt.status ?? null,
+            receipt.attempts ?? 0,
+            receipt.completedAt ?? null,
+            receipt.createdAt,
+          ],
+        );
+      }
+      return {
+        recordId,
+        generation: request.generation,
+        revision: request.revision,
+        inserted: true,
+      };
     });
   }
 
