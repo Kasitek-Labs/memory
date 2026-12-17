@@ -54,11 +54,15 @@ try {
     cwd: consumerDir,
     stdio: "inherit",
   });
-  if (process.env.MEMORY_TEST_POSTGRES_URL) {
+  const linkPgPeer = () => {
+    const target = path.join(consumerDir, "node_modules", "pg");
     const rootPg = path.join(ROOT, "node_modules", "pg");
-    if (fs.existsSync(rootPg)) {
-      fs.symlinkSync(fs.realpathSync(rootPg), path.join(consumerDir, "node_modules", "pg"));
+    if (!fs.existsSync(target) && fs.existsSync(rootPg)) {
+      fs.symlinkSync(fs.realpathSync(rootPg), target);
     }
+  };
+  if (process.env.MEMORY_TEST_POSTGRES_URL) {
+    linkPgPeer();
     execFileSync(
       process.execPath,
       [
@@ -73,6 +77,22 @@ try {
   } else {
     console.log(
       "verify-pack: skipped packed PostgreSQL example (MEMORY_TEST_POSTGRES_URL not set)",
+    );
+  }
+  fs.copyFileSync(
+    path.join(ROOT, "examples", "retrieval.mjs"),
+    path.join(consumerDir, "retrieval.mjs"),
+  );
+  if (process.env.MEMORY_TEST_PGVECTOR_URL) {
+    linkPgPeer();
+    execFileSync(
+      process.execPath,
+      ["retrieval.mjs", "--url", process.env.MEMORY_TEST_PGVECTOR_URL],
+      { cwd: consumerDir, stdio: "inherit" },
+    );
+  } else {
+    console.log(
+      "verify-pack: skipped packed pgvector retrieval example (MEMORY_TEST_PGVECTOR_URL not set)",
     );
   }
 } finally {

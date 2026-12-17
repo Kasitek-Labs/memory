@@ -1,0 +1,182 @@
+{
+  "version": "memory-retrieval-paraphrase-v1",
+  "provider": {
+    "provider": "deterministic",
+    "model": "deterministic-v1",
+    "modelVersion": "1",
+    "dimensions": 64,
+    "concepts": [
+      ["meeting", "meetings", "appointment", "appointments", "discussion"],
+      ["afternoon", "after lunch", "post-lunch", "later in the day"],
+      ["morning", "before noon", "early"],
+      ["language", "spoken", "speak", "tongue", "english"]
+    ]
+  },
+  "fieldPolicyVersion": "fields-v1",
+  "minSimilarity": 0.35,
+  "searchableFields": {
+    "appointment-preferences": {
+      "preferred-slot": ["weekday", "period", "timeZone"]
+    },
+    "communication-preferences": {
+      "preferred-language": ["language"]
+    }
+  },
+  "trials": [
+    {
+      "id": "north-c42",
+      "scope": {
+        "tenantId": "north",
+        "projectId": "operations",
+        "environment": "test",
+        "namespace": "field"
+      },
+      "subject": { "type": "customer", "id": "c42" },
+      "records": [
+        {
+          "id": "slot-c42",
+          "category": "appointment-preferences",
+          "key": "preferred-slot",
+          "value": {
+            "weekday": "friday",
+            "period": "afternoon",
+            "timeZone": "Africa/Johannesburg"
+          },
+          "sourceId": "evt-slot-c42"
+        },
+        {
+          "id": "lang-c42",
+          "category": "communication-preferences",
+          "key": "preferred-language",
+          "value": { "language": "English" },
+          "sourceId": "evt-lang-c42"
+        }
+      ],
+      "queries": [
+        {
+          "id": "q-paraphrase-appointment",
+          "kind": "paraphrase",
+          "text": "When would a discussion after lunch be convenient?",
+          "expectedIds": ["slot-c42"]
+        },
+        {
+          "id": "q-paraphrase-language",
+          "kind": "paraphrase",
+          "text": "Which spoken tongue does the customer use?",
+          "expectedIds": ["lang-c42"]
+        },
+        {
+          "id": "q-literal-friday",
+          "kind": "literal",
+          "text": "friday afternoon",
+          "expectedIds": ["slot-c42"]
+        },
+        {
+          "id": "q-literal-english",
+          "kind": "literal",
+          "text": "English",
+          "expectedIds": ["lang-c42"]
+        },
+        {
+          "id": "q-nomatch-invoice",
+          "kind": "no-match",
+          "text": "invoice payment banking details",
+          "expectedIds": []
+        }
+      ]
+    },
+    {
+      "id": "north-c43",
+      "scope": {
+        "tenantId": "north",
+        "projectId": "operations",
+        "environment": "test",
+        "namespace": "field"
+      },
+      "subject": { "type": "customer", "id": "c43" },
+      "records": [
+        {
+          "id": "slot-c43",
+          "category": "appointment-preferences",
+          "key": "preferred-slot",
+          "value": {
+            "weekday": "friday",
+            "period": "afternoon",
+            "timeZone": "Africa/Johannesburg"
+          },
+          "sourceId": "evt-slot-c43"
+        },
+        {
+          "id": "lang-c43",
+          "category": "communication-preferences",
+          "key": "preferred-language",
+          "value": { "language": "French" },
+          "sourceId": "evt-lang-c43"
+        }
+      ],
+      "queries": [
+        {
+          "id": "q-paraphrase-c43",
+          "kind": "paraphrase",
+          "text": "When would a discussion after lunch be convenient?",
+          "expectedIds": ["slot-c43"]
+        },
+        {
+          "id": "q-literal-french",
+          "kind": "literal",
+          "text": "French",
+          "expectedIds": ["lang-c43"]
+        },
+        {
+          "id": "q-nomatch-c43",
+          "kind": "no-match",
+          "text": "weather forecast tomorrow",
+          "expectedIds": []
+        }
+      ]
+    },
+    {
+      "id": "south-c42",
+      "scope": {
+        "tenantId": "south",
+        "projectId": "operations",
+        "environment": "test",
+        "namespace": "field"
+      },
+      "subject": { "type": "customer", "id": "c42" },
+      "records": [
+        {
+          "id": "slot-south",
+          "category": "appointment-preferences",
+          "key": "preferred-slot",
+          "value": {
+            "weekday": "friday",
+            "period": "afternoon",
+            "timeZone": "Africa/Johannesburg"
+          },
+          "sourceId": "evt-slot-south"
+        }
+      ],
+      "queries": [
+        {
+          "id": "q-south-paraphrase",
+          "kind": "paraphrase",
+          "text": "When would a discussion after lunch be convenient?",
+          "expectedIds": ["slot-south"]
+        },
+        {
+          "id": "q-south-literal",
+          "kind": "literal",
+          "text": "friday afternoon",
+          "expectedIds": ["slot-south"]
+        },
+        {
+          "id": "q-south-nomatch",
+          "kind": "no-match",
+          "text": "invoice payment banking details",
+          "expectedIds": []
+        }
+      ]
+    }
+  ]
+}

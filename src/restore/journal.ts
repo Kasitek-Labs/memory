@@ -33,6 +33,8 @@ export interface RestoreVerification {
   readonly markerCount: number;
   readonly appliedMarkers: number;
   readonly remainingValues: number;
+  /** Optional vector-index leftovers reported by retrieval index adapters. */
+  readonly remainingVectors?: number;
   readonly problems: readonly string[];
 }
 

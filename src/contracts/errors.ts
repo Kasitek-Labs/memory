@@ -3,7 +3,8 @@ export type MemoryErrorCode =
   | "authorization_error"
   | "not_found"
   | "conflict"
-  | "store_unavailable";
+  | "store_unavailable"
+  | "retrieval_error";
 
 export class MemoryError extends Error {
   readonly code: MemoryErrorCode;
@@ -88,6 +89,32 @@ export class MemoryStoreUnavailableError extends MemoryError {
 
   constructor(message = "Memory store is unavailable", retryable = true) {
     super("store_unavailable", message);
+    this.retryable = retryable;
+  }
+}
+
+export type RetrievalFailureReason =
+  | "unsupported_mode"
+  | "egress_denied"
+  | "identity_mismatch"
+  | "provider_unavailable"
+  | "timeout"
+  | "aborted"
+  | "malformed_vector"
+  | "index_unavailable"
+  | "vector_extension_unavailable";
+
+export class MemoryRetrievalError extends MemoryError {
+  readonly reason: RetrievalFailureReason;
+  readonly retryable: boolean;
+
+  constructor(
+    reason: RetrievalFailureReason,
+    message?: string,
+    retryable = reason === "provider_unavailable" || reason === "timeout" || reason === "index_unavailable",
+  ) {
+    super("retrieval_error", message ?? `Memory retrieval failed: ${reason}`);
+    this.reason = reason;
     this.retryable = retryable;
   }
 }
