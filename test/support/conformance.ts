@@ -7,6 +7,7 @@ import {
 import {
   FakeClock,
   actors,
+  customerAppointmentRules,
   fixtureSource,
   preferredLanguageTarget,
   preferredSlotTarget,
@@ -350,6 +351,51 @@ export function describeMemoryStoreConformance(
         subject: subjects.customer43,
       });
       expect((await otherCustomer.client.list()).records).toEqual([]);
+    });
+
+    it("permanently fences records expired by a shortened policy retention window", async () => {
+      const { client, clock, authorizer } = createFixture(options);
+      const created = await client.remember(
+        preferredSlotTarget,
+        slotValue("thursday", "morning"),
+        fixtureSource("evt-1"),
+        "op-retention-1",
+      );
+      clock.advanceDays(5);
+      authorizer.removeRules((rule) => rule.actor.id === actors.dispatch.id);
+      authorizer.addRule({
+        actor: actors.dispatch,
+        subject: subjects.customer42,
+        categoryId: "appointment-preferences",
+        version: 1,
+        operations: [
+          "remember",
+          "correct",
+          "forget",
+          "recall",
+          "inspect",
+          "list",
+          "inspect-deletion",
+        ],
+        retentionDays: 3,
+        sourceVisible: true,
+      });
+      await expect(client.inspect(created.id)).rejects.toBeInstanceOf(MemoryNotFoundError);
+      expect((await client.recall({ text: "morning" })).items).toEqual([]);
+      expect((await client.list()).records).toEqual([]);
+
+      authorizer.removeRules((rule) => rule.actor.id === actors.dispatch.id);
+      authorizer.rules.push(...customerAppointmentRules(actors.dispatch));
+      await expect(client.inspect(created.id)).rejects.toBeInstanceOf(MemoryNotFoundError);
+      expect((await client.list()).records).toEqual([]);
+      const fresh = await client.remember(
+        preferredSlotTarget,
+        slotValue("friday", "morning"),
+        fixtureSource("evt-2"),
+        "op-retention-2",
+      );
+      expect(fresh.generation).toBe(2);
+      expect((await client.inspect(fresh.id)).value).toEqual(slotValue("friday", "morning"));
     });
 
     it("keeps ranking deterministic across insertion order and explicit vs lexical order", async () => {
