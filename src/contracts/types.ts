@@ -1,3 +1,5 @@
+import type { DegradedRetrievalReason, RetrievalMode } from "./embeddings.js";
+
 export interface Scope {
   readonly tenantId: string;
   readonly projectId: string;
@@ -118,6 +120,9 @@ export interface RecallQuery {
   readonly categories?: readonly string[];
   readonly limit?: number;
   readonly maxTokens?: number;
+  readonly mode?: RetrievalMode;
+  /** Optional caller cancellation signal. Never serialized or logged. */
+  readonly signal?: AbortSignal;
 }
 
 export interface ListQuery {
@@ -128,7 +133,11 @@ export interface ListQuery {
 export type RecallReasonCode =
   | "explicit-key"
   | "lexical-match"
-  | "explicit-key+lexical";
+  | "semantic-match"
+  | "lexical+semantic"
+  | "explicit-key+lexical"
+  | "explicit-key+semantic"
+  | "explicit-key+lexical+semantic";
 
 export interface RecallItem {
   readonly id: string;
@@ -153,6 +162,8 @@ export interface RecallPage {
   readonly formatted: string;
   readonly estimatedTokens: number;
   readonly truncated: boolean;
+  /** Present only when an explicitly configured optional fallback was used. */
+  readonly degraded?: readonly DegradedRetrievalReason[];
 }
 
 export interface ListResult {

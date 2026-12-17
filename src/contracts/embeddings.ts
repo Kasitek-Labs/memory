@@ -62,7 +62,8 @@ export type DegradedRetrievalCode =
   | "timeout"
   | "aborted"
   | "malformed_vector"
-  | "egress_denied";
+  | "egress_denied"
+  | "index_unavailable";
 
 export interface DegradedRetrievalReason {
   readonly code: DegradedRetrievalCode;

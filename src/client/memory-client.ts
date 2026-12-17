@@ -3,9 +3,21 @@ import {
   MemoryAuthorizationError,
   MemoryError,
   MemoryNotFoundError,
+  MemoryRetrievalError,
   MemoryStoreUnavailableError,
   MemoryValidationError,
 } from "../contracts/errors.js";
+import type {
+  DegradedRetrievalCode,
+  DegradedRetrievalReason,
+  EmbeddingProvider,
+  RetrievalBinding,
+  RetrievalMode,
+  SemanticCandidate,
+  SemanticCandidateResult,
+  SemanticMemoryStore,
+  VectorIndexIdentity,
+} from "../contracts/embeddings.js";
 import type { AuthorizationRequest, AuthorizedScope, MemoryAuthorizer, MemoryStore } from "../contracts/store.js";
 import type {
   BoundMemory,
@@ -44,6 +56,12 @@ import {
   validateVerifiedIdentity,
 } from "../validation/validate.js";
 import { rankAndPack, type RankingCategoryBudget } from "../retrieval/ranking.js";
+import {
+  assertProviderMatchesIndex,
+  createVectorIndexIdentity,
+  validateEmbeddingCapabilities,
+  validateEmbeddingValues,
+} from "../retrieval/embedding-policy.js";
 
 const MAX_RECALL_CANDIDATES = 200;
 
@@ -61,6 +79,212 @@ export interface MemoryClientOptions {
   readonly identity: VerifiedMemoryIdentity;
   readonly tokenEstimator?: TokenEstimator;
   readonly limits?: MemoryClientLimits;
+  /** Optional host-owned retrieval binding. Required only for semantic or hybrid text recall. */
+  readonly retrieval?: RetrievalBinding;
+}
+
+interface NormalizedRetrievalBinding {
+  readonly provider: EmbeddingProvider;
+  readonly index: VectorIndexIdentity;
+  readonly allowRemoteQueryText: boolean;
+  readonly timeoutMs?: number;
+  readonly minSimilarity: number;
+  readonly fallback: "none" | "lexical";
+}
+
+const VALID_RETRIEVAL_MODES: readonly RetrievalMode[] = [
+  "exact",
+  "lexical",
+  "semantic",
+  "hybrid",
+];
+
+function isSemanticStore(store: MemoryStore): store is SemanticMemoryStore {
+  return (
+    typeof (store as unknown as { querySemanticCandidates?: unknown }).querySemanticCandidates ===
+    "function"
+  );
+}
+
+function normalizeRetrievalBinding(raw: unknown): NormalizedRetrievalBinding {
+  if (!isPlainRecord(raw)) {
+    throw new MemoryValidationError("Invalid retrieval binding", ["retrieval: must be an object"]);
+  }
+  for (const key of Object.keys(raw)) {
+    if (
+      ![
+        "provider",
+        "fieldPolicyVersion",
+        "index",
+        "allowRemoteQueryText",
+        "timeoutMs",
+        "minSimilarity",
+        "fallback",
+      ].includes(key)
+    ) {
+      throw new MemoryValidationError("Invalid retrieval binding", [
+        `retrieval.${key}: unknown field`,
+      ]);
+    }
+  }
+  if (!isPlainRecord(raw.provider)) {
+    throw new MemoryValidationError("Invalid retrieval binding", [
+      "retrieval.provider: must be an embedding provider",
+    ]);
+  }
+  const provider = raw.provider as unknown as EmbeddingProvider;
+  if (
+    typeof provider.encodeQuery !== "function" ||
+    typeof provider.encodeDocuments !== "function" ||
+    !isNonBlank(provider.id)
+  ) {
+    throw new MemoryValidationError("Invalid retrieval binding", [
+      "retrieval.provider: must expose id, encodeQuery and encodeDocuments",
+    ]);
+  }
+  try {
+    validateEmbeddingCapabilities(provider.capabilities);
+  } catch (error) {
+    throw new MemoryValidationError("Invalid retrieval binding", [
+      `retrieval.provider.capabilities: ${error instanceof Error ? error.message : "invalid"}`,
+    ]);
+  }
+  if (!isNonBlank(raw.fieldPolicyVersion)) {
+    throw new MemoryValidationError("Invalid retrieval binding", [
+      "retrieval.fieldPolicyVersion: must be a non-blank string",
+    ]);
+  }
+  if (raw.allowRemoteQueryText !== undefined && typeof raw.allowRemoteQueryText !== "boolean") {
+    throw new MemoryValidationError("Invalid retrieval binding", [
+      "retrieval.allowRemoteQueryText: must be a boolean",
+    ]);
+  }
+  if (
+    raw.timeoutMs !== undefined &&
+    (typeof raw.timeoutMs !== "number" || !Number.isFinite(raw.timeoutMs) || raw.timeoutMs <= 0)
+  ) {
+    throw new MemoryValidationError("Invalid retrieval binding", [
+      "retrieval.timeoutMs: must be a positive finite number",
+    ]);
+  }
+  if (
+    raw.minSimilarity !== undefined &&
+    (typeof raw.minSimilarity !== "number" ||
+      !Number.isFinite(raw.minSimilarity) ||
+      raw.minSimilarity < -1 ||
+      raw.minSimilarity > 1)
+  ) {
+    throw new MemoryValidationError("Invalid retrieval binding", [
+      "retrieval.minSimilarity: must be a finite number between -1 and 1",
+    ]);
+  }
+  if (raw.fallback !== undefined && raw.fallback !== "none" && raw.fallback !== "lexical") {
+    throw new MemoryValidationError("Invalid retrieval binding", [
+      'retrieval.fallback: must be "none" or "lexical"',
+    ]);
+  }
+  const index = createVectorIndexIdentity(provider, raw.fieldPolicyVersion);
+  if (raw.index !== undefined) {
+    if (!isPlainRecord(raw.index)) {
+      throw new MemoryValidationError("Invalid retrieval binding", [
+        "retrieval.index: must be an object",
+      ]);
+    }
+    const explicitIndex = raw.index as unknown as VectorIndexIdentity;
+    assertProviderMatchesIndex(provider, explicitIndex);
+    if (explicitIndex.fieldPolicyVersion !== raw.fieldPolicyVersion) {
+      throw new MemoryRetrievalError(
+        "identity_mismatch",
+        "Retrieval binding index fieldPolicyVersion does not match binding policy",
+      );
+    }
+  }
+  return {
+    provider,
+    index,
+    allowRemoteQueryText: raw.allowRemoteQueryText === true,
+    ...(raw.timeoutMs !== undefined ? { timeoutMs: raw.timeoutMs as number } : {}),
+    minSimilarity: raw.minSimilarity !== undefined ? (raw.minSimilarity as number) : 0.35,
+    fallback: raw.fallback === "lexical" ? "lexical" : "none",
+  };
+}
+
+/**
+ * Runs an embedding call with cooperative cancellation plus an optional
+ * client-enforced timeout. The race guarantees a hung provider cannot block
+ * recall forever even if it ignores the signal.
+ */
+function runRetrievalCall<T>(
+  label: string,
+  invocation: (signal: AbortSignal | undefined) => Promise<T>,
+  options: { readonly timeoutMs?: number; readonly signal?: AbortSignal },
+): Promise<T> {
+  if (options.signal?.aborted) {
+    return Promise.reject(new MemoryRetrievalError("aborted", `${label} aborted`, false));
+  }
+  if (options.timeoutMs === undefined && options.signal === undefined) {
+    return invocation(undefined).catch((error: unknown) => {
+      throw mapRetrievalCallError(label, error);
+    });
+  }
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const cleanup = (): void => {
+      if (timer !== undefined) clearTimeout(timer);
+      options.signal?.removeEventListener("abort", onAbort);
+    };
+    const finishReject = (error: MemoryRetrievalError): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      controller.abort();
+      reject(error);
+    };
+    const onAbort = (): void => {
+      finishReject(new MemoryRetrievalError("aborted", `${label} aborted`, false));
+    };
+    options.signal?.addEventListener("abort", onAbort, { once: true });
+    if (options.timeoutMs !== undefined) {
+      timer = setTimeout(() => {
+        finishReject(new MemoryRetrievalError("timeout", `${label} timed out`));
+      }, options.timeoutMs);
+      // Do not keep a process alive only because of a retrieval timeout.
+      if (typeof timer === "object" && timer !== null && "unref" in timer) {
+        (timer as { unref(): void }).unref();
+      }
+    }
+    Promise.resolve()
+      .then(() => invocation(controller.signal))
+      .then(
+        (value) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          resolve(value);
+        },
+        (error: unknown) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          if (options.signal?.aborted) {
+            reject(new MemoryRetrievalError("aborted", `${label} aborted`, false));
+            return;
+          }
+          reject(mapRetrievalCallError(label, error));
+        },
+      );
+  });
+}
+
+function mapRetrievalCallError(label: string, error: unknown): MemoryRetrievalError {
+  if (error instanceof MemoryRetrievalError) return error;
+  const name = error instanceof Error ? error.name : "";
+  if (name === "AbortError" || name === "TimeoutError") {
+    return new MemoryRetrievalError("timeout", `${label} timed out`);
+  }
+  return new MemoryRetrievalError("provider_unavailable", `${label} failed`);
 }
 
 function defaultTokenEstimator(text: string): number {
@@ -265,9 +489,25 @@ function validateRecallQuery(query: unknown): RecallQuery {
     throw new MemoryValidationError("Invalid recall query", ["query: must be an object"]);
   }
   for (const key of Object.keys(query)) {
-    if (!["keys", "text", "categories", "limit", "maxTokens"].includes(key)) {
+    if (
+      !["keys", "text", "categories", "limit", "maxTokens", "mode", "signal"].includes(key)
+    ) {
       throw new MemoryValidationError("Invalid recall query", [`query.${key}: unknown field`]);
     }
+  }
+  if (
+    query.mode !== undefined &&
+    (typeof query.mode !== "string" ||
+      !VALID_RETRIEVAL_MODES.includes(query.mode as RetrievalMode))
+  ) {
+    throw new MemoryValidationError("Invalid recall query", [
+      'query.mode: must be "exact", "lexical", "semantic" or "hybrid"',
+    ]);
+  }
+  if (query.signal !== undefined && !(query.signal instanceof AbortSignal)) {
+    throw new MemoryValidationError("Invalid recall query", [
+      "query.signal: must be an AbortSignal",
+    ]);
   }
   if (query.keys !== undefined) {
     if (!Array.isArray(query.keys)) {
@@ -317,7 +557,11 @@ function validateRecallQuery(query: unknown): RecallQuery {
       ]);
     }
   }
-  return jsonClone(query) as unknown as RecallQuery;
+  const { signal, ...serializable } = query;
+  return {
+    ...(jsonClone(serializable) as unknown as RecallQuery),
+    ...(signal !== undefined ? { signal: signal as AbortSignal } : {}),
+  };
 }
 
 function validateListQuery(query: unknown): ListQuery {
@@ -436,6 +680,8 @@ export function createMemoryClient(options: MemoryClientOptions): BoundMemory {
       "tokenEstimator: must be a function",
     ]);
   }
+  const retrieval =
+    options.retrieval !== undefined ? normalizeRetrievalBinding(options.retrieval) : undefined;
   const store = options.store;
   const clock = options.clock;
   const categories = options.categories;
@@ -690,12 +936,19 @@ export function createMemoryClient(options: MemoryClientOptions): BoundMemory {
       const grants = effectiveGrants(authorized, validated.categories);
       const hasExplicit = (validated.keys?.length ?? 0) > 0;
       const hasText = (validated.text ?? "").trim().length > 0;
-      if (!hasExplicit && !hasText) {
-        return { items: [], formatted: "", estimatedTokens: 0, truncated: false };
-      }
-      if (grants.length === 0) {
-        return { items: [], formatted: "", estimatedTokens: 0, truncated: false };
-      }
+      const mode: RetrievalMode = validated.mode ?? "lexical";
+      const emptyPage = (
+        degraded: readonly DegradedRetrievalReason[] = [],
+      ): RecallPage => ({
+        items: [],
+        formatted: "",
+        estimatedTokens: 0,
+        truncated: false,
+        ...(degraded.length > 0 ? { degraded } : {}),
+      });
+      if (!hasExplicit && !hasText) return emptyPage();
+      if (grants.length === 0) return emptyPage();
+
       const scoped: AuthorizedScope = {
         ...authorized,
         categories: grants.map((entry) => entry.grant),
@@ -712,18 +965,276 @@ export function createMemoryClient(options: MemoryClientOptions): BoundMemory {
           searchableFields[entry.category.id] = keyMap;
         }
       }
-      const candidates = await callStore(() =>
-        store.queryCandidates({
-          authorized: scoped,
-          now,
-          ...(validated.keys !== undefined
-            ? { keys: validated.keys.map((key): RecallKeyTarget => ({ ...key })) }
-            : {}),
+      const keysForStore =
+        validated.keys !== undefined
+          ? validated.keys.map((key): RecallKeyTarget => ({ ...key }))
+          : undefined;
+      const queryStore = (
+        optionsForQuery: { readonly keys?: readonly RecallKeyTarget[]; readonly text?: string },
+      ): Promise<{ readonly records: readonly MemoryRecord[]; readonly truncated: boolean }> =>
+        callStore(() =>
+          store.queryCandidates({
+            authorized: scoped,
+            now,
+            ...(optionsForQuery.keys !== undefined ? { keys: optionsForQuery.keys } : {}),
+            ...(optionsForQuery.text !== undefined ? { text: optionsForQuery.text } : {}),
+            searchableFields,
+            candidateLimit: limits.candidateWindow,
+          }),
+        );
+
+      const semanticRequested = (mode === "semantic" || mode === "hybrid") && hasText;
+      let degraded: DegradedRetrievalReason[] = [];
+      let effectiveMode: RetrievalMode = mode;
+      let fallbackToLexical = false;
+      let semanticCandidates: SemanticCandidate[] = [];
+      let semanticTruncated = false;
+
+      // Explicit-only lookups never require an embedding provider.
+      let lexicalCandidates: { readonly records: readonly MemoryRecord[]; readonly truncated: boolean } =
+        { records: [], truncated: false };
+      let explicitCandidates: { readonly records: readonly MemoryRecord[]; readonly truncated: boolean } =
+        { records: [], truncated: false };
+      let lexicalFetched = false;
+      let explicitFetched = false;
+      const fetchLexical = async (): Promise<void> => {
+        if (lexicalFetched) return;
+        lexicalFetched = true;
+        lexicalCandidates = await queryStore({
+          ...(keysForStore !== undefined ? { keys: keysForStore } : {}),
           ...(validated.text !== undefined ? { text: validated.text } : {}),
-          searchableFields,
-          candidateLimit: limits.candidateWindow,
-        }),
-      );
+        });
+      };
+      const fetchExplicit = async (): Promise<void> => {
+        if (explicitFetched) return;
+        explicitFetched = true;
+        explicitCandidates = await queryStore(
+          keysForStore !== undefined ? { keys: keysForStore } : {},
+        );
+      };
+
+      const markDegraded = (reason: MemoryRetrievalError): boolean => {
+        if (
+          reason.reason === "aborted" ||
+          reason.reason === "identity_mismatch" ||
+          reason.reason === "unsupported_mode"
+        ) {
+          return false;
+        }
+        const degradable: readonly string[] = [
+          "provider_unavailable",
+          "timeout",
+          "malformed_vector",
+          "egress_denied",
+          "index_unavailable",
+        ];
+        if (retrieval?.fallback === "lexical" && degradable.includes(reason.reason)) {
+          degraded = [
+            {
+              code: reason.reason as DegradedRetrievalCode,
+              fallback: "lexical",
+            },
+          ];
+          fallbackToLexical = true;
+          return true;
+        }
+        return false;
+      };
+
+      if (semanticRequested) {
+        if (!retrieval) {
+          throw new MemoryRetrievalError(
+            "unsupported_mode",
+            "Semantic retrieval requires a client retrieval binding",
+            false,
+          );
+        }
+        if (!isSemanticStore(store)) {
+          throw new MemoryRetrievalError(
+            "unsupported_mode",
+            "The configured memory store does not support semantic candidates",
+            false,
+          );
+        }
+        if (!retrieval.provider.capabilities.supportsQuery) {
+          throw new MemoryRetrievalError(
+            "unsupported_mode",
+            "The configured embedding provider does not support query encoding",
+            false,
+          );
+        }
+        assertProviderMatchesIndex(retrieval.provider, retrieval.index);
+        if (retrieval.provider.capabilities.remote && !retrieval.allowRemoteQueryText) {
+          const denied = new MemoryRetrievalError(
+            "egress_denied",
+            "Remote embedding of query text is not permitted by the retrieval binding",
+            false,
+          );
+          if (!markDegraded(denied)) throw denied;
+        }
+        if (validated.signal?.aborted) {
+          throw new MemoryRetrievalError("aborted", "Recall aborted", false);
+        }
+        if (!fallbackToLexical) {
+          if (mode === "hybrid") {
+            await fetchLexical();
+          } else if (hasExplicit) {
+            await fetchExplicit();
+          }
+          try {
+            const rawVector = await runRetrievalCall(
+              "Embedding provider query",
+              (signal) =>
+                retrieval.provider.encodeQuery(validated.text!, {
+                  ...(signal !== undefined ? { signal } : {}),
+                }),
+              {
+                ...(retrieval.timeoutMs !== undefined ? { timeoutMs: retrieval.timeoutMs } : {}),
+                ...(validated.signal !== undefined ? { signal: validated.signal } : {}),
+              },
+            );
+            const queryVector = validateEmbeddingValues(
+              (rawVector as { values?: unknown } | undefined)?.values,
+              retrieval.index.dimensions,
+              "query embedding",
+            );
+            let semanticResult: SemanticCandidateResult;
+            try {
+              const rawResult = await callStore(() =>
+                store.querySemanticCandidates({
+                  authorized: scoped,
+                  now,
+                  index: retrieval.index,
+                  queryVector: queryVector.values,
+                  limit: limits.candidateWindow,
+                  minSimilarity: retrieval.minSimilarity,
+                }),
+              );
+              if (!rawResult || !Array.isArray(rawResult.candidates)) {
+                throw new MemoryRetrievalError(
+                  "index_unavailable",
+                  "Semantic candidate response is malformed",
+                );
+              }
+              semanticResult = rawResult;
+            } catch (error) {
+              if (error instanceof MemoryRetrievalError) throw error;
+              if (error instanceof MemoryStoreUnavailableError) throw error;
+              throw new MemoryRetrievalError(
+                "index_unavailable",
+                "Semantic index query failed",
+              );
+            }
+            semanticTruncated = semanticResult.truncated === true;
+            const inspectAuthorized: AuthorizedScope = {
+              ...scoped,
+              operation: "inspect",
+            };
+            const inspectedById = new Map<string, MemoryRecord | null>();
+            const revalidated: SemanticCandidate[] = [];
+            for (const candidate of semanticResult.candidates) {
+              if (
+                !candidate ||
+                typeof candidate !== "object" ||
+                typeof candidate.similarity !== "number" ||
+                !Number.isFinite(candidate.similarity)
+              ) {
+                continue;
+              }
+              if (candidate.similarity < retrieval.minSimilarity) continue;
+              const candidateRecord = candidate.record;
+              if (
+                !candidateRecord ||
+                typeof candidateRecord.id !== "string" ||
+                candidateRecord.id.length === 0
+              ) {
+                continue;
+              }
+              const candidateGrant = grants.find(
+                (entry) =>
+                  entry.grant.categoryId === candidateRecord.category &&
+                  entry.grant.version === candidateRecord.categoryVersion,
+              );
+              if (!candidateGrant) continue;
+              let live = inspectedById.get(candidateRecord.id);
+              if (live === undefined) {
+                try {
+                  live =
+                    (await callStore(() =>
+                      store.inspect({
+                        authorized: inspectAuthorized,
+                        now,
+                        recordId: candidateRecord.id,
+                      }),
+                    )) ?? null;
+                } catch (error) {
+                  if (
+                    error instanceof MemoryNotFoundError ||
+                    error instanceof MemoryAuthorizationError
+                  ) {
+                    live = null;
+                  } else {
+                    throw error;
+                  }
+                }
+                inspectedById.set(candidateRecord.id, live);
+              }
+              if (!live) continue;
+              if (
+                live.id !== candidateRecord.id ||
+                live.generation !== candidateRecord.generation ||
+                live.revision !== candidateRecord.revision ||
+                live.category !== candidateRecord.category ||
+                live.key !== candidateRecord.key
+              ) {
+                continue;
+              }
+              const liveGrant = grants.find(
+                (entry) =>
+                  entry.grant.categoryId === live.category &&
+                  entry.grant.version === live.categoryVersion,
+              );
+              if (!liveGrant) continue;
+              revalidated.push({ record: live, similarity: candidate.similarity });
+            }
+            semanticCandidates = revalidated;
+          } catch (error) {
+            const retrievalError =
+              error instanceof MemoryRetrievalError
+                ? error
+                : mapRetrievalCallError("Embedding provider query", error);
+            if (!markDegraded(retrievalError)) throw retrievalError;
+          }
+        }
+      } else if (mode === "semantic" || mode === "hybrid") {
+        // No query text: only explicit keys can match, with zero provider calls.
+        if (hasExplicit) await fetchExplicit();
+      }
+
+      if (fallbackToLexical) {
+        effectiveMode = "lexical";
+        semanticCandidates = [];
+        semanticTruncated = false;
+        await fetchLexical();
+      } else if (mode === "lexical") {
+        await fetchLexical();
+      } else if (mode === "exact" || mode === "semantic") {
+        if (hasExplicit) await fetchExplicit();
+      } else if (mode === "hybrid" && !semanticRequested) {
+        if (hasExplicit) await fetchExplicit();
+      }
+
+      const useLexicalSet =
+        mode === "lexical" ||
+        fallbackToLexical ||
+        (mode === "hybrid" && semanticRequested);
+      const rankingCandidates: readonly MemoryRecord[] = useLexicalSet
+        ? lexicalCandidates.records
+        : explicitCandidates.records;
+      const rankingTruncated = useLexicalSet
+        ? lexicalCandidates.truncated || semanticTruncated
+        : explicitCandidates.truncated || semanticTruncated;
+
       const globalMaxEntries = Math.min(
         limits.maxEntries,
         authorized.recall?.maxEntries ?? Number.POSITIVE_INFINITY,
@@ -754,8 +1265,10 @@ export function createMemoryClient(options: MemoryClientOptions): BoundMemory {
         );
         return { maxEntries, maxTokens };
       };
+      const effectiveSemantic =
+        !fallbackToLexical && (effectiveMode === "semantic" || effectiveMode === "hybrid");
       const packed = rankAndPack({
-        candidates: candidates.records,
+        candidates: rankingCandidates,
         ...(validated.keys !== undefined ? { explicitKeys: validated.keys } : {}),
         ...(validated.text !== undefined ? { text: validated.text } : {}),
         searchableFields,
@@ -763,7 +1276,9 @@ export function createMemoryClient(options: MemoryClientOptions): BoundMemory {
         maxEntries: Number.isFinite(globalMaxEntries) ? globalMaxEntries : limits.maxEntries,
         maxTokens: Number.isFinite(globalMaxTokens) ? globalMaxTokens : limits.maxTokens,
         categoryBudgetFor: budgetFor,
-        candidatesTruncated: candidates.truncated,
+        candidatesTruncated: rankingTruncated,
+        mode: effectiveMode,
+        ...(effectiveSemantic ? { semanticCandidates } : {}),
       });
       const items: RecallItem[] = packed.entries.map((entry) => {
         const record = entry.record;
@@ -794,6 +1309,7 @@ export function createMemoryClient(options: MemoryClientOptions): BoundMemory {
         formatted: packed.formatted,
         estimatedTokens: packed.estimatedTokens,
         truncated: packed.truncated,
+        ...(degraded.length > 0 ? { degraded } : {}),
       };
     },
 

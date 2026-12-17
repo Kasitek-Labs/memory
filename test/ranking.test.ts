@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MemoryRecord, RecallKeyTarget } from "../src/index.js";
-import { rankAndPack } from "../src/retrieval/ranking.js";
+import { rankAndPack, reciprocalRankFusion } from "../src/retrieval/ranking.js";
 
 const scope = {
   tenantId: "north",
@@ -293,5 +293,89 @@ describe("MEM-15 pure ranking and packing", () => {
         categoryBudgetFor: flatBudget,
       }),
     ).toThrow(/budget/);
+  });
+
+  it("ranks semantic candidates by similarity and fuses hybrid lists with RRF deterministically", () => {
+    const r1 = record("mem_r1", "preferred-slot", { weekday: "friday", period: "morning", timeZone: "UTC" }, "2026-12-13T10:00:00Z");
+    const r2 = record("mem_r2", "secondary-slot", { weekday: "friday", period: "morning", timeZone: "UTC" }, "2026-12-13T09:00:00Z");
+    const r3 = record("mem_r3", "tertiary-slot", { weekday: "friday", period: "afternoon", timeZone: "UTC" }, "2026-12-13T11:00:00Z");
+    const r4 = record("mem_r4", "preferred-language", { language: "afternoon English" }, "2026-12-13T12:00:00Z", "communication-preferences");
+    const rankingFields = {
+      "appointment-preferences": {
+        "preferred-slot": ["weekday", "period", "timeZone"],
+        "secondary-slot": ["weekday", "period", "timeZone"],
+        "tertiary-slot": ["weekday", "period", "timeZone"],
+      },
+      "communication-preferences": { "preferred-language": ["language"] },
+    };
+    const semantic = [
+      { record: r1, similarity: 0.5 },
+      { record: r3, similarity: 0.9 },
+      { record: r1, similarity: 0.8 },
+    ];
+    const hybrid = rankAndPack({
+      candidates: [r1, r2],
+      explicitKeys: [{ categoryId: "communication-preferences", key: "preferred-language" }],
+      text: "morning",
+      searchableFields: rankingFields,
+      tokenEstimator: estimate,
+      maxEntries: 10,
+      maxTokens: 10000,
+      categoryBudgetFor: flatBudget,
+      mode: "hybrid",
+      semanticCandidates: [...semantic, { record: r4, similarity: 0.1 }],
+    });
+    expect(hybrid.entries.map((entry) => entry.record.id)).toEqual([
+      "mem_r4",
+      "mem_r1",
+      "mem_r3",
+      "mem_r2",
+    ]);
+    expect(hybrid.entries.map((entry) => entry.reasonCode)).toEqual([
+      "explicit-key+semantic",
+      "lexical+semantic",
+      "semantic-match",
+      "lexical-match",
+    ]);
+    expect(hybrid.entries).toHaveLength(4);
+
+    const rrf = reciprocalRankFusion([[r1, r2], [r3, r1]]);
+    expect(rrf.get("mem_r1")).toBeCloseTo(1 / 61 + 1 / 62, 12);
+    expect(rrf.get("mem_r2")).toBeCloseTo(1 / 62, 12);
+    expect(rrf.get("mem_r3")).toBeCloseTo(1 / 61, 12);
+
+    const semanticOnly = rankAndPack({
+      candidates: [r1, r2],
+      text: "morning",
+      searchableFields: rankingFields,
+      tokenEstimator: estimate,
+      maxEntries: 10,
+      maxTokens: 10000,
+      categoryBudgetFor: flatBudget,
+      mode: "semantic",
+      semanticCandidates: [
+        { record: r2, similarity: 0.6 },
+        { record: r3, similarity: 0.9 },
+      ],
+    });
+    expect(semanticOnly.entries.map((entry) => entry.record.id)).toEqual(["mem_r3", "mem_r2"]);
+    expect(semanticOnly.entries.map((entry) => entry.reasonCode)).toEqual([
+      "semantic-match",
+      "semantic-match",
+    ]);
+
+    const zero = rankAndPack({
+      candidates: [r1],
+      text: "morning",
+      searchableFields: rankingFields,
+      tokenEstimator: estimate,
+      maxEntries: 10,
+      maxTokens: 0,
+      categoryBudgetFor: flatBudget,
+      mode: "semantic",
+      semanticCandidates: [{ record: r1, similarity: 0.8 }],
+    });
+    expect(zero.entries).toEqual([]);
+    expect(zero.truncated).toBe(true);
   });
 });
