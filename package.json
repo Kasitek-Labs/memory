@@ -60,7 +60,9 @@
     "build": "node -e \"import('node:fs').then(fs => fs.rmSync('dist', { recursive: true, force: true }))\" && tsc -p tsconfig.json",
     "test": "vitest run",
     "pack:verify": "node scripts/verify-pack.mjs",
-    "verify": "pnpm check:boundaries && pnpm typecheck && pnpm build && pnpm test && pnpm pack:verify"
+    "verify": "pnpm check:boundaries && pnpm typecheck && pnpm build && pnpm test && pnpm pack:verify",
+    "benchmark": "node benchmarks/retrieval-benchmark.mjs",
+    "benchmark:smoke": "pnpm build && node benchmarks/retrieval-benchmark.mjs --suite smoke"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
