@@ -7,3 +7,4 @@ export * from "./validation/validate.js";
 export * from "./categories/registry.js";
 export * from "./retrieval/text.js";
 export * from "./retrieval/ranking.js";
+export * from "./adapters/in-memory.js";
