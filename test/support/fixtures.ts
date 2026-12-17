@@ -169,6 +169,7 @@ export function customerAppointmentRules(
       categoryId: "appointment-preferences",
       version: 1,
       operations,
+      sourceVisible: true,
     },
     {
       actor,
@@ -176,6 +177,7 @@ export function customerAppointmentRules(
       categoryId: "communication-preferences",
       version: 1,
       operations,
+      sourceVisible: true,
     },
   ];
 }

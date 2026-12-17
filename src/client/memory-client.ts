@@ -593,6 +593,7 @@ export function createMemoryClient(options: MemoryClientOptions): BoundMemory {
       const operation = validateOperationId(operationId);
       const now = nowIso();
       const authorized = await authorize("correct", { now, recordId });
+      if (authorized.categories.length === 0) throw new MemoryAuthorizationError("denied");
       const record = await callStore(() =>
         store.inspect({
           authorized: { ...authorized, operation: "inspect" },
@@ -631,6 +632,7 @@ export function createMemoryClient(options: MemoryClientOptions): BoundMemory {
       const operation = validateOperationId(operationId);
       const now = nowIso();
       const authorized = await authorize("forget", { now, recordId });
+      if (authorized.categories.length === 0) throw new MemoryNotFoundError();
       const receipt = await callStore(() =>
         store.forget({ authorized, now, recordId, expected, operationId: operation }),
       );
@@ -641,6 +643,7 @@ export function createMemoryClient(options: MemoryClientOptions): BoundMemory {
       const recordId = validateRecordId(id);
       const now = nowIso();
       const authorized = await authorize("inspect", { now, recordId });
+      if (authorized.categories.length === 0) throw new MemoryNotFoundError();
       const record = await callStore(() =>
         store.inspect({ authorized, now, recordId }),
       );
@@ -798,6 +801,7 @@ export function createMemoryClient(options: MemoryClientOptions): BoundMemory {
       const id = validateRecordId(recordId);
       const now = nowIso();
       const authorized = await authorize("inspect-deletion", { now, recordId: id });
+      if (authorized.categories.length === 0) throw new MemoryNotFoundError();
       const receipt = await callStore(() =>
         store.deletionStatus({ authorized, now, recordId: id }),
       );

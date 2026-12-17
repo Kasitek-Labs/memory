@@ -317,6 +317,16 @@ export class InMemoryMemoryStore implements MemoryStore {
     });
   }
 
+  private expireIfRetentionElapsed(
+    head: StoredHead,
+    grant: AuthorizedCategoryGrant | undefined,
+    nowMs: number,
+  ): void {
+    if (head.state !== "active" || !head.current || grant?.retentionDays === undefined) return;
+    const capMs = parseMs(head.current.recordedAt) + grant.retentionDays * DAY_MS;
+    if (nowMs >= capMs) this.moveHeadToInactive(head, "expired", nowMs);
+  }
+
   private moveHeadToInactive(
     head: StoredHead,
     state: "forgotten" | "expired",
@@ -406,6 +416,14 @@ export class InMemoryMemoryStore implements MemoryStore {
     const existingId = this.idsByLogicalKey.get(key);
     let head = existingId ? this.heads.get(existingId) : undefined;
     if (head) {
+      if (head.state === "active" && head.current) {
+        const existingGrant = findGrant(
+          request.authorized,
+          head.category,
+          head.categoryVersion,
+        );
+        this.expireIfRetentionElapsed(head, existingGrant, nowMs);
+      }
       if (head.state === "active" && head.current) {
         if (!isPhysicallyExpired(head.current, nowMs)) {
           throw new MemoryConflictError("active_record_exists");
@@ -501,6 +519,7 @@ export class InMemoryMemoryStore implements MemoryStore {
       head.category,
       head.categoryVersion,
     );
+    this.expireIfRetentionElapsed(head, grant, nowMs);
     if (!isVisible(head, grant, nowMs) || !head.current) {
       throw new MemoryNotFoundError();
     }
@@ -570,6 +589,7 @@ export class InMemoryMemoryStore implements MemoryStore {
       head.category,
       head.categoryVersion,
     );
+    this.expireIfRetentionElapsed(head, grant, nowMs);
     if (!isVisible(head, grant, nowMs)) throw new MemoryNotFoundError();
     if (
       expected.generation !== head.generation ||
@@ -605,6 +625,7 @@ export class InMemoryMemoryStore implements MemoryStore {
       head.category,
       head.categoryVersion,
     );
+    this.expireIfRetentionElapsed(head, grant, nowMs);
     if (!isVisible(head, grant, nowMs) || !head.current) return undefined;
     return jsonClone(head.current);
   }
@@ -621,6 +642,7 @@ export class InMemoryMemoryStore implements MemoryStore {
         head.category,
         head.categoryVersion,
       );
+      this.expireIfRetentionElapsed(head, grant, nowMs);
       if (!isVisible(head, grant, nowMs) || !head.current) continue;
       records.push(jsonClone(head.current));
     }
@@ -652,6 +674,7 @@ export class InMemoryMemoryStore implements MemoryStore {
         head.category,
         head.categoryVersion,
       );
+      this.expireIfRetentionElapsed(head, grant, nowMs);
       if (!isVisible(head, grant, nowMs) || !head.current) continue;
       const record = head.current;
       const isExplicit = explicit.has(canonicalJson([record.category, record.key]));
