@@ -279,7 +279,10 @@ function runRetrievalCall<T>(
 }
 
 function mapRetrievalCallError(label: string, error: unknown): MemoryRetrievalError {
-  if (error instanceof MemoryRetrievalError) return error;
+  if (error instanceof MemoryRetrievalError) {
+    // Provider messages may include request content or upstream details; keep only the typed reason.
+    return new MemoryRetrievalError(error.reason, `${label} failed`, error.retryable);
+  }
   const name = error instanceof Error ? error.name : "";
   if (name === "AbortError" || name === "TimeoutError") {
     return new MemoryRetrievalError("timeout", `${label} timed out`);

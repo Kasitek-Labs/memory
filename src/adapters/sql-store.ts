@@ -71,6 +71,36 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_DEDUP_WINDOW_MS = DAY_MS;
 const DEFAULT_LEASE_MS = 60_000;
 
+export interface StoredRevisionChange {
+  readonly partitionId: number;
+  readonly storeId: string;
+  readonly recordId: string;
+  readonly generation: number;
+  readonly revision: number;
+  readonly previous?: { readonly generation: number; readonly revision: number };
+  readonly category: string;
+  readonly key: string;
+  readonly now: string;
+}
+
+export interface FencedRecordChange {
+  readonly partitionId: number;
+  readonly storeId: string;
+  readonly recordId: string;
+  readonly generation: number;
+  readonly revision: number;
+  readonly kind: "forget" | "expire";
+  readonly now: string;
+}
+
+export interface PurgedGenerationChange {
+  readonly partitionId: number;
+  readonly storeId: string;
+  readonly recordId: string;
+  readonly generation: number;
+  readonly now: string;
+}
+
 export interface SqlMemoryStoreOptions {
   readonly storeId?: string;
   readonly digestKey?: string | Uint8Array;
@@ -304,10 +334,28 @@ export class SqlMemoryStore implements MemoryStore, ErasureJournalStore {
     await this.driver.close();
   }
 
-  private async withTransaction<T>(fn: (tx: SqlSession) => Promise<T>): Promise<T> {
+  protected async withTransaction<T>(fn: (tx: SqlSession) => Promise<T>): Promise<T> {
     await this.beforeReady();
     return this.driver.transaction(fn);
   }
+
+  /** Transactional hook for optional retrieval indexes after a revision is stored. */
+  protected async afterRevisionStored(
+    _tx: SqlSession,
+    _change: StoredRevisionChange,
+  ): Promise<void> {}
+
+  /** Transactional hook invoked when a record generation is forgotten or expires. */
+  protected async afterRecordFenced(
+    _tx: SqlSession,
+    _change: FencedRecordChange,
+  ): Promise<void> {}
+
+  /** Transactional hook invoked when erased/purged revision values are removed. */
+  protected async afterGenerationPurged(
+    _tx: SqlSession,
+    _change: PurgedGenerationChange,
+  ): Promise<void> {}
 
   private assertOperation(authorized: { readonly operation: string }, expected: string): void {
     if (authorized.operation !== expected) throw new MemoryAuthorizationError("denied");
@@ -473,6 +521,15 @@ export class SqlMemoryStore implements MemoryStore, ErasureJournalStore {
       [nowIso, head.partition_id, head.category, head.key],
     );
     await this.enqueueCleanup(tx, head, "expire", nowIso);
+    await this.afterRecordFenced(tx, {
+      partitionId: head.partition_id,
+      storeId: this.storeId,
+      recordId: head.record_id,
+      generation: head.generation,
+      revision: head.revision,
+      kind: "expire",
+      now: nowIso,
+    });
     return { ...head, state: "expired", updated_at: nowIso };
   }
 
@@ -752,6 +809,16 @@ export class SqlMemoryStore implements MemoryStore, ErasureJournalStore {
           new Date(nowMs + request.retentionDays * DAY_MS).toISOString(),
         ],
       );
+      await this.afterRevisionStored(tx, {
+        partitionId: partition.partition_id,
+        storeId: this.storeId,
+        recordId,
+        generation: version.generation,
+        revision: version.revision,
+        category: request.categoryId,
+        key: request.key,
+        now: nowIso,
+      });
       const receipt: MemoryReceipt = {
         id: recordId,
         operationId,
@@ -856,6 +923,20 @@ export class SqlMemoryStore implements MemoryStore, ErasureJournalStore {
          WHERE partition_id = ? AND category = ? AND key = ?`,
         [version.revision, nowIso, partition.partition_id, fenced.head.category, fenced.head.key],
       );
+      await this.afterRevisionStored(tx, {
+        partitionId: partition.partition_id,
+        storeId: this.storeId,
+        recordId,
+        generation: version.generation,
+        revision: version.revision,
+        previous: {
+          generation: fenced.head.generation,
+          revision: fenced.head.revision,
+        },
+        category: fenced.head.category,
+        key: fenced.head.key,
+        now: nowIso,
+      });
       const receipt: MemoryReceipt = {
         id: recordId,
         operationId,
@@ -936,6 +1017,15 @@ export class SqlMemoryStore implements MemoryStore, ErasureJournalStore {
         [partition.partition_id, recordId, version.generation, nowIso],
       );
       await this.enqueueCleanup(tx, fenced.head, "forget", nowIso);
+      await this.afterRecordFenced(tx, {
+        partitionId: partition.partition_id,
+        storeId: this.storeId,
+        recordId,
+        generation: version.generation,
+        revision: version.revision,
+        kind: "forget",
+        now: nowIso,
+      });
       const receipt: DeletionReceipt = {
         id: recordId,
         operationId,
@@ -1205,6 +1295,13 @@ export class SqlMemoryStore implements MemoryStore, ErasureJournalStore {
            WHERE partition_id = ? AND record_id = ? AND generation = ?`,
           [task.partition_id, task.record_id, task.generation],
         );
+        await this.afterGenerationPurged(tx, {
+          partitionId: task.partition_id,
+          storeId: this.storeId,
+          recordId: task.record_id,
+          generation: Number(task.generation),
+          now: nowIso,
+        });
         await tx.execute("DELETE FROM cleanup WHERE task_id = ?", [task.task_id]);
         await tx.execute(
           `UPDATE receipts SET status = 'complete', attempts = ?, completed_at = ?
@@ -1326,6 +1423,13 @@ export class SqlMemoryStore implements MemoryStore, ErasureJournalStore {
             );
           }
         }
+        await this.afterGenerationPurged(tx, {
+          partitionId: partition.partition_id,
+          storeId: marker.storeId,
+          recordId: marker.recordId,
+          generation: marker.generation,
+          now: deletedAt,
+        });
         if (inserted.changes > 0) applied += 1;
       }
       await this.driver.syncErasureSequence?.(tx);

@@ -118,6 +118,8 @@ const SCHEMA_PATTERN = /^[a-z_][a-z0-9_]*$/;
 export interface PostgresMigrationOptions {
   readonly schema?: string;
   readonly migrations?: readonly PostgresMigration[];
+  /** Extra schemas included in search_path while running migration SQL (for extensions). */
+  readonly extraSchemas?: readonly string[];
 }
 
 function checksum(text: string): string {
@@ -146,7 +148,11 @@ export async function runPostgresMigrations(
   options: PostgresMigrationOptions = {},
 ): Promise<{ readonly applied: readonly string[] }> {
   const schema = validateSchemaName(options.schema ?? "memory");
+  const extraSchemas = (options.extraSchemas ?? []).map((name) => validateSchemaName(name));
   const migrations = options.migrations ?? POSTGRES_MIGRATIONS;
+  const finalSearchPath = [schema, ...extraSchemas.filter((name) => name !== schema)]
+    .map((name) => `"${name}"`)
+    .join(", ");
   const client = await pool.connect();
   let locked = false;
   try {
@@ -186,7 +192,7 @@ export async function runPostgresMigrations(
       }
       await client.query("BEGIN");
       try {
-        await client.query(`SET LOCAL search_path TO "${schema}"`);
+        await client.query(`SET LOCAL search_path TO ${finalSearchPath}`);
         await client.query(migration.sql);
         await client.query(
           `INSERT INTO "${schema}".schema_migrations(version, name, checksum, applied_at)

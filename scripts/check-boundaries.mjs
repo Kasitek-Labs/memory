@@ -75,11 +75,12 @@ function main() {
     const source = fs.readFileSync(file, "utf8");
     const rel = path.relative(ROOT, file).split(path.sep).join("/");
     const inPostgres = rel.startsWith("src/postgres/");
+    const inPgVector = rel.startsWith("src/pgvector/");
     const inSqlite = rel.startsWith("src/sqlite/");
     for (const spec of extractSpecifiers(source)) {
       if (spec === "pg") {
-        if (!inPostgres) {
-          errors.push(`${rel} imports pg outside src/postgres/`);
+        if (!inPostgres && !inPgVector) {
+          errors.push(`${rel} imports pg outside src/postgres/ or src/pgvector/`);
         }
         continue;
       }
@@ -98,8 +99,19 @@ function main() {
       if (spec.startsWith(".") && spec.includes("/test/")) {
         errors.push(`${rel} imports test code "${spec}"`);
       }
-      if (!inPostgres && (spec.includes("/postgres/") || spec.includes("../postgres"))) {
+      if (
+        !inPostgres &&
+        !inPgVector &&
+        (spec.includes("/postgres/") || spec.includes("../postgres"))
+      ) {
         errors.push(`${rel} imports PostgreSQL adapter code`);
+      }
+      if (
+        !inPgVector &&
+        spec.startsWith(".") &&
+        (spec.includes("/pgvector/") || spec.includes("../pgvector"))
+      ) {
+        errors.push(`${rel} imports optional pgvector adapter code`);
       }
       if (!inSqlite && (spec.includes("/sqlite/") || spec.includes("../sqlite"))) {
         errors.push(`${rel} imports SQLite adapter code`);

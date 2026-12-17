@@ -22,15 +22,18 @@ export interface PostgresMemoryStoreOptions
   readonly connectionTimeoutMillis?: number;
   readonly retryAttempts?: number;
   readonly retryDelayMs?: number;
+  /** @internal Additional schemas included in search_path for extension-backed adapters. */
+  readonly searchPathExtraSchemas?: readonly string[];
 }
 
 export class PostgresMemoryStore extends SqlMemoryStore {
   readonly schema: string;
-  private readonly pool: Pool;
-  private readonly ownsPool: boolean;
-  private readonly autoMigrate: boolean;
-  private readonly migrations: readonly PostgresMigration[];
-  private migrationPromise?: Promise<void>;
+  protected readonly pool: Pool;
+  protected readonly ownsPool: boolean;
+  protected readonly autoMigrate: boolean;
+  protected readonly migrations: readonly PostgresMigration[];
+  protected migrationPromise?: Promise<void>;
+  private readonly pgDriver: PostgresSqlDriver;
 
   constructor(options: PostgresMemoryStoreOptions) {
     const schema = validateSchemaName(options.schema ?? "memory");
@@ -61,6 +64,9 @@ export class PostgresMemoryStore extends SqlMemoryStore {
       schema,
       ...(options.retryAttempts !== undefined ? { retryAttempts: options.retryAttempts } : {}),
       ...(options.retryDelayMs !== undefined ? { retryDelayMs: options.retryDelayMs } : {}),
+      ...(options.searchPathExtraSchemas !== undefined
+        ? { extraSchemas: options.searchPathExtraSchemas }
+        : {}),
     });
     super(driver, {
       ...(options.storeId !== undefined ? { storeId: options.storeId } : {}),
@@ -74,16 +80,26 @@ export class PostgresMemoryStore extends SqlMemoryStore {
     this.schema = schema;
     this.pool = pool;
     this.ownsPool = ownsPool;
+    this.pgDriver = driver;
     this.autoMigrate = options.autoMigrate ?? true;
     this.migrations = options.migrations ?? POSTGRES_MIGRATIONS;
   }
 
-  async migrate(): Promise<{ readonly applied: readonly string[] }> {
+  /** @internal Adds an extension schema to subsequent transaction search paths. */
+  protected addSearchPathSchema(schema: string): void {
+    this.pgDriver.addExtraSchema(schema);
+  }
+
+  protected async runMigrations(): Promise<{ readonly applied: readonly string[] }> {
     const options: PostgresMigrationOptions = {
       schema: this.schema,
       migrations: this.migrations,
     };
-    const result = await runPostgresMigrations(this.pool, options);
+    return runPostgresMigrations(this.pool, options);
+  }
+
+  async migrate(): Promise<{ readonly applied: readonly string[] }> {
+    const result = await this.runMigrations();
     this.migrationPromise = Promise.resolve();
     return result;
   }
@@ -96,7 +112,11 @@ export class PostgresMemoryStore extends SqlMemoryStore {
           false,
         );
       }
-      this.migrationPromise = this.migrate().then(() => undefined);
+      const pending = this.migrate().then(() => undefined);
+      this.migrationPromise = pending;
+      void pending.catch(() => {
+        if (this.migrationPromise === pending) this.migrationPromise = undefined;
+      });
     }
     await this.migrationPromise;
   }
