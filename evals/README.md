@@ -1,6 +1,6 @@
 # Retrieval evaluation fixtures
 
-`retrieval-paraphrase.json` is a versioned synthetic corpus for the Memory retrieval quality gate (MEM-26 fixture semantics and MEM-38 paraphrase evaluation). It contains no customer data, uses stable fixture IDs, pins the deterministic provider/model/version and dimensions, defines independent trials per tenant/subject, and includes negative-control no-match queries.
+`retrieval-paraphrase.json` is a versioned synthetic corpus for the Memory retrieval quality gate (fixture semantics and paraphrase evaluation). It contains no customer data, uses stable fixture IDs, pins the deterministic provider/model/version and dimensions, defines independent trials per tenant/subject, and includes negative-control no-match queries.
 
 ## Deterministic CI run
 
@@ -20,7 +20,7 @@ Release gates enforced by the test: semantic and hybrid paraphrase recall must e
 
 A mutated correct case with a forbidden/foreign expected or returned ID must fail both fixture validation and the grader.
 
-## Real-provider evaluation runner (MEM-38; credentials pending)
+## Real-provider evaluation runner (credentials pending)
 
 `scripts/embedding-quality.mjs` runs the same frozen corpus against pgvector with an explicitly selected provider/model. It refuses to make provider calls when required configuration is missing: it prints a JSON `status: "blocked"` object listing missing inputs and exits `2`. Once a provider/model/dimensions, optional credential and `MEMORY_TEST_PGVECTOR_URL` are supplied:
 

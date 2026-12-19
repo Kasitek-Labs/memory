@@ -49,7 +49,7 @@ The versioned deterministic paraphrase fixture lives in [`evals/retrieval-paraph
 
 ## Benchmark
 
-`pnpm benchmark:smoke` runs the reproducible MEM-28 retrieval benchmark offline (plus PostgreSQL/pgvector when `MEMORY_TEST_POSTGRES_URL`/`MEMORY_TEST_PGVECTOR_URL` are set) and writes a result manifest with cold/warm p50/p95/p99 latency, concurrency, quality denominators, empty-expected false positives, failures, token estimates, hardware configuration and representative database plans. The full 1k/10k/100k baseline matrix is `pnpm benchmark --suite baseline`; see [`benchmarks/README.md`](benchmarks/README.md). CI runs the smoke manifest as an artifact.
+`pnpm benchmark:smoke` runs the reproducible retrieval benchmark offline (plus PostgreSQL/pgvector when `MEMORY_TEST_POSTGRES_URL`/`MEMORY_TEST_PGVECTOR_URL` are set) and writes a result manifest with cold/warm p50/p95/p99 latency, concurrency, quality denominators, empty-expected false positives, failures, token estimates, hardware configuration and representative database plans. The full 1k/10k/100k baseline matrix is `pnpm benchmark --suite baseline`; see [`benchmarks/README.md`](benchmarks/README.md). CI runs the smoke manifest as an artifact.
 
 ## Persistence notes
 

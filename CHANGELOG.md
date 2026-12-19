@@ -11,7 +11,7 @@ Initial explicit-memory release candidate for `@kasitek/memory`.
 - Optional embedding interfaces/adapters (deterministic, OpenAI-compatible, Google Gemini, Ollama) with timeout/cancellation, typed errors and opt-in remote query-text egress.
 - Semantic/hybrid retrieval with deterministic fusion and optional PostgreSQL + pgvector index lifecycle, transactional index jobs, parity-gated rebuilds and erasure-aware restore verification.
 - Erasure journal export/application, `verifyRestore()` offline restore verification and idempotent `importRecord()` snapshot hook for offline legacy migrations.
-- Reproducible retrieval benchmark and versioned paraphrase fixture; MEM-29 release evidence bundle and gate in Evals.
+- Reproducible retrieval benchmark and versioned paraphrase fixture; release evidence bundle and gate in Spectra.
 
 ### Release verification
 
@@ -22,6 +22,6 @@ Initial explicit-memory release candidate for `@kasitek/memory`.
 
 ### Known limitations
 
-- Real embedding-provider quality evaluation (MEM-38) awaits provider/model selection and credentials.
+- Real embedding-provider quality evaluation awaits provider/model selection and credentials.
 - No production latency SLO is committed; ANN index evaluation is a post-release follow-up for large pgvector datasets.
 - Extraction, graph retrieval and external memory integrations are not included.

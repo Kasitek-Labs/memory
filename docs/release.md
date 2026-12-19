@@ -13,7 +13,7 @@
 | Runtime dependencies | none (optional peer: `pg >=8.16.0` for PostgreSQL/pgvector) |
 | Last compatible version | none (first release) |
 
-The tested archive SHA-256 matches `agents/vendor/kasitek-memory-0.1.0.tgz` in the Agents repository. The clean-consumer release verification (reference, SQLite, PostgreSQL and pgvector examples passing without Runtime or Agents) and the MEM-29 release evidence bundle are archived in the Evals repository (`evidence/memory-release/`).
+The tested archive SHA-256 matches `agents/vendor/kasitek-memory-0.1.0.tgz` in the Agents repository. The clean-consumer release verification (reference, SQLite, PostgreSQL and pgvector examples passing without Runtime or Agents) and the release evidence bundle are archived in the Evals repository (`evidence/memory-release/`).
 
 ## Installation
 
@@ -70,7 +70,7 @@ MEMORY_TEST_PGVECTOR_URL=postgres://user:pass@localhost:5433/memory \
 1. Back up the application database and the Memory backend; for persistent stores export the erasure journal separately (`exportErasures()`).
 2. Upgrade the package and application code together. Persistent adapters run versioned, checksummed, forward-only additive migrations through `store.migrate()` or lazy `autoMigrate`.
 3. For pgvector stores also back up and restore `vector_indexes`, `vector_entries`, `vector_index_jobs` with the base tables; apply erasure markers and verify before processing/rebuilding index jobs.
-4. For pre-0.1.0 Agents legacy `memory_records`/`memory_receipts` rows, follow the Agents MEM-21A offline import procedure (`pnpm memory:import-records`) using the Snapshot `importRecord()` hook; imported receipts replay identically and forgotten heads remain hidden.
+4. For pre-0.1.0 Agents legacy `memory_records`/`memory_receipts` rows, follow the Agents offline import procedure (`pnpm memory:import-records`) using the Snapshot `importRecord()` hook; imported receipts replay identically and forgotten heads remain hidden.
 5. Verify replay of a known operation, inspect active revisions and forgotten visibility, and keep the previous build available for code-only rollback.
 
 ## Security limits
@@ -93,6 +93,6 @@ See [`restore.md`](restore.md) for backup, erasure-journal and restore procedure
 
 ## Known limitations in 0.1.0
 
-- Real embedding-provider paraphrase quality evaluation (MEM-38) is pending provider/model selection and credentials; deterministic fixture quality is recorded in the release evidence bundle.
+- Real embedding-provider paraphrase quality evaluation is pending provider/model selection and credentials; deterministic fixture quality is recorded in the release evidence bundle.
 - No production latency SLO is committed. At 100k records with concurrency 16, pgvector semantic/hybrid retrieval used sequential scan (observed warm p95 about 564ms/678ms); ANN index evaluation is the first follow-up before any latency-sensitive production commitment.
 - Graph retrieval, external memory integrations, reviewed candidate extraction and automatic capture are out of scope for 0.1.0.
