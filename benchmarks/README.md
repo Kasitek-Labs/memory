@@ -1,4 +1,4 @@
-# Retrieval benchmark (MEM-28)
+# Retrieval benchmark
 
 `retrieval-benchmark.mjs` is the reproducible Memory retrieval benchmark. It reuses the versioned synthetic fixture semantics in `evals/retrieval-paraphrase.json` (provider/model/dimension/concepts, field policy, searchable fields and calibrated threshold) without depending on the Evals repository or a model.
 
