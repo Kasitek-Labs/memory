@@ -1,0 +1,206 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to publish or retry (for example v0.1.0)"
+        required: true
+        type: string
+      dry_run:
+        description: "Validate, build, pack and verify artifacts without publishing"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: memory
+          POSTGRES_PASSWORD: memory
+          POSTGRES_DB: memory_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+      pgvector:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: memory
+          POSTGRES_PASSWORD: memory
+          POSTGRES_DB: memory_test
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      MEMORY_TEST_POSTGRES_URL: postgres://memory:memory@127.0.0.1:5432/memory_test
+      MEMORY_TEST_PGVECTOR_URL: postgres://memory:memory@127.0.0.1:5433/memory_test
+    outputs:
+      tag: ${{ steps.validate.outputs.tag }}
+      version: ${{ steps.validate.outputs.version }}
+      commit: ${{ steps.resolve.outputs.commit }}
+      dry_run: ${{ steps.resolve.outputs.dry_run }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Resolve release tag to exact commit
+        id: resolve
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          DRY_RUN: ${{ inputs.dry_run == true }}
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${GITHUB_REF}" != "refs/tags/${RELEASE_TAG}" ]; then
+            echo "release source ref ${GITHUB_REF} does not match tag ${RELEASE_TAG}" >&2
+            exit 1
+          fi
+          git fetch --force --tags origin
+          if ! git rev-parse --verify --quiet "refs/tags/${RELEASE_TAG}^{commit}" >/dev/null; then
+            echo "release tag ${RELEASE_TAG} does not exist; refusing to guess a source commit" >&2
+            exit 1
+          fi
+          COMMIT=$(git rev-parse --verify "refs/tags/${RELEASE_TAG}^{commit}")
+          if [ "${GITHUB_EVENT_NAME}" = "push" ] && [ "${COMMIT}" != "${GITHUB_SHA}" ]; then
+            echo "tag ${RELEASE_TAG} resolves to ${COMMIT}, not event commit ${GITHUB_SHA}" >&2
+            exit 1
+          fi
+          git checkout --detach "${COMMIT}"
+          echo "commit=${COMMIT}" >> "${GITHUB_OUTPUT}"
+          echo "tag=${RELEASE_TAG}" >> "${GITHUB_OUTPUT}"
+          echo "dry_run=${DRY_RUN}" >> "${GITHUB_OUTPUT}"
+      - name: Validate tag, package version and dated changelog
+        id: validate
+        env:
+          RELEASE_TAG: ${{ steps.resolve.outputs.tag }}
+        run: node scripts/release-validate.mjs --tag "${RELEASE_TAG}"
+      - name: Require successful CI for the exact release commit
+        id: ci
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ steps.resolve.outputs.commit }}
+        run: |
+          node scripts/release-ci-gate.mjs \
+            --workflow ci.yml \
+            --sha "${RELEASE_SHA}" \
+            --required-jobs verify
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Run missing required CI verification once
+        if: steps.ci.outputs.need_verify == 'true'
+        run: |
+          pnpm verify
+          pnpm benchmark:smoke
+      - name: Build, pack, checksum and verify release artifact
+        env:
+          RELEASE_TAG: ${{ steps.resolve.outputs.tag }}
+        run: node scripts/release-dry-run.mjs --tag "${RELEASE_TAG}" --out release-artifacts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-artifacts
+          path: release-artifacts/
+          retention-days: 7
+          if-no-files-found: error
+
+  publish-npm:
+    needs: prepare
+    if: needs.prepare.outputs.dry_run != 'true'
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.commit }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          registry-url: "https://registry.npmjs.org"
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-artifacts
+          path: release-artifacts
+      - name: Verify release checksum manifest
+        run: (cd release-artifacts && sha256sum -c SHA256SUMS.txt)
+      - name: Require npm publishing token
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "::error::NPM_TOKEN repository secret is required to publish @kasitek/memory."
+            exit 1
+          fi
+      - name: Check npm registry state
+        id: npm_state
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          node scripts/npm-version-state.mjs \
+            --package "@kasitek/memory" \
+            --version "${VERSION}" \
+            --tarball "release-artifacts/kasitek-memory-${VERSION}.tgz"
+      - name: Publish verified @kasitek/memory tarball
+        if: steps.npm_state.outputs.state == 'missing'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          npm publish "release-artifacts/kasitek-memory-${VERSION}.tgz" \
+            --provenance --access public --registry https://registry.npmjs.org/
+
+  github-release:
+    needs: [prepare, publish-npm]
+    if: needs.prepare.outputs.dry_run != 'true'
+    timeout-minutes: 10
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-artifacts
+          path: release-artifacts
+      - name: Verify release checksum manifest
+        run: (cd release-artifacts && sha256sum -c SHA256SUMS.txt)
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.prepare.outputs.tag }}
+          body_path: release-artifacts/RELEASE_NOTES.md
+          files: |
+            release-artifacts/kasitek-memory-${{ needs.prepare.outputs.version }}.tgz
+            release-artifacts/SHA256SUMS.txt

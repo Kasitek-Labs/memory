@@ -1,8 +1,18 @@
 # Changelog
 
-## 0.1.0 (release candidate; pending registry publication)
+All notable changes to this project will be documented in this file.
 
-Initial explicit-memory release candidate for `@kasitek/memory`.
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Fixed
+- Prevent stale PostgreSQL expiry inspection from expiring a concurrently corrected record; serialize inspection and fence only the observed record version.
+
+## [0.1.0] - 2026-12-26
+
+Initial explicit-memory release candidate for `@kasitek/memory`; registry publication is pending explicit approval.
 
 ### Included
 
@@ -12,6 +22,7 @@ Initial explicit-memory release candidate for `@kasitek/memory`.
 - Semantic/hybrid retrieval with deterministic fusion and optional PostgreSQL + pgvector index lifecycle, transactional index jobs, parity-gated rebuilds and erasure-aware restore verification.
 - Erasure journal export/application, `verifyRestore()` offline restore verification and idempotent `importRecord()` snapshot hook for offline legacy migrations.
 - Reproducible retrieval benchmark and versioned paraphrase fixture; release evidence bundle and gate in Spectra.
+- Tagged release workflow with tag/version/dated-changelog validation, exact-commit CI gating, single verified tarball packaging with checksums, npm provenance, and documented rehearsal/retry/vendor-update procedures.
 
 ### Release verification
 
@@ -25,3 +36,6 @@ Initial explicit-memory release candidate for `@kasitek/memory`.
 - Real embedding-provider quality evaluation awaits provider/model selection and credentials.
 - No production latency SLO is committed; ANN index evaluation is a post-release follow-up for large pgvector datasets.
 - Extraction, graph retrieval and external memory integrations are not included.
+
+[Unreleased]: https://github.com/Kasitek-Labs/memory/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/Kasitek-Labs/memory/releases/tag/v0.1.0

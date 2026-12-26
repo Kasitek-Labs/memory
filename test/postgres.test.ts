@@ -10,11 +10,12 @@ import {
   createMemoryClient,
   type MemoryStore,
 } from "../src/index.js";
+import type { SqlSession, SqlValue } from "../src/adapters/sql-driver.js";
 import {
   POSTGRES_MIGRATIONS,
+  PostgresMemoryStore,
   createPostgresMemoryStore,
   runPostgresMigrations,
-  type PostgresMemoryStore,
 } from "../src/postgres/index.js";
 import {
   FakeClock,
@@ -54,6 +55,53 @@ function newStore(
     schema,
     autoMigrate: true,
     ...options,
+  });
+  stores.push(store);
+  return store;
+}
+
+class PausingPostgresMemoryStore extends PostgresMemoryStore {
+  pauseNextHeadRead?: () => Promise<void>;
+
+  protected override async withTransaction<T>(
+    fn: (tx: SqlSession) => Promise<T>,
+  ): Promise<T> {
+    if (!this.pauseNextHeadRead) return super.withTransaction(fn);
+    return super.withTransaction(async (tx) => {
+      let paused = false;
+      const wrapped: SqlSession = {
+        queryRows: async <Row extends Record<string, unknown>>(
+          sql: string,
+          params: readonly SqlValue[] = [],
+        ) => {
+          const rows = await tx.queryRows<Row>(sql, params);
+          if (
+            !paused &&
+            sql.includes("FROM heads WHERE partition_id = ? AND record_id = ?")
+          ) {
+            const hook = this.pauseNextHeadRead;
+            if (hook) {
+              this.pauseNextHeadRead = undefined;
+              paused = true;
+              await hook();
+            }
+          }
+          return rows;
+        },
+        execute: async (sql, params = []) => tx.execute(sql, params),
+        lock: async (key, namespace) => tx.lock(key, namespace),
+      };
+      return fn(wrapped);
+    });
+  }
+}
+
+function newPausingStore(schema: string): PausingPostgresMemoryStore {
+  if (!POSTGRES_URL) throw new Error("MEMORY_TEST_POSTGRES_URL is required");
+  const store = new PausingPostgresMemoryStore({
+    connectionString: POSTGRES_URL,
+    schema,
+    autoMigrate: true,
   });
   stores.push(store);
   return store;
@@ -341,6 +389,93 @@ describePostgres("PostgreSQL atomic persistence and recovery", () => {
       expect((rejected.reason as MemoryConflictError).reason).toBe("stale_version");
     }
     expect((await first.inspect(created.id)).revision).toBe(2);
+  });
+
+  it("does not expire a newer revision when inspect reads a stale head during correction", async () => {
+    const schema = uniqueSchema();
+    const clock = new FakeClock();
+    const registry = createFixtureRegistry();
+    const authorizer = new TestAuthorizer({
+      rules: customerAppointmentRules(actors.dispatch),
+    });
+    const identity = identityFor(actors.dispatch, subjects.customer42, {
+      agentId: "dispatch",
+    });
+    const pausingStore = newPausingStore(schema);
+    const otherStore = newStore(schema);
+    const slow = createMemoryClient({
+      store: pausingStore,
+      clock,
+      categories: registry,
+      authorizer,
+      identity,
+    });
+    const fast = createMemoryClient({
+      store: otherStore,
+      clock,
+      categories: registry,
+      authorizer,
+      identity,
+    });
+    const created = await slow.remember(
+      preferredSlotTarget,
+      slotValue("thursday", "morning"),
+      fixtureSource("evt-1"),
+      "op-seed",
+    );
+
+    let markHeadRead!: () => void;
+    const headRead = new Promise<void>((resolve) => {
+      markHeadRead = resolve;
+    });
+    let releaseHeadRead!: () => void;
+    const headReadGate = new Promise<void>((resolve) => {
+      releaseHeadRead = resolve;
+    });
+    pausingStore.pauseNextHeadRead = async () => {
+      markHeadRead();
+      await headReadGate;
+    };
+
+    const staleCorrection = slow.correct(
+      created.id,
+      { generation: 1, revision: 1 },
+      slotValue("friday", "morning"),
+      fixtureSource("evt-2"),
+      "op-stale",
+    );
+    await headRead;
+    try {
+      const winner = await fast.correct(
+        created.id,
+        { generation: 1, revision: 1 },
+        slotValue("friday", "evening"),
+        fixtureSource("evt-3"),
+        "op-winner",
+      );
+      expect(winner).toMatchObject({ id: created.id, generation: 1, revision: 2 });
+    } finally {
+      releaseHeadRead();
+    }
+
+    const loser = await staleCorrection.then(
+      () => {
+        throw new Error("expected the stale correction to be rejected");
+      },
+      (error: unknown) => error,
+    );
+    expect(loser).toBeInstanceOf(MemoryConflictError);
+    expect((loser as MemoryConflictError).reason).toBe("stale_version");
+    const inspected = await slow.inspect(created.id);
+    expect(inspected.revision).toBe(2);
+    expect(inspected.value).toEqual(slotValue("friday", "evening"));
+    await withPool(async (pool) => {
+      const head = await pool.query<{ state: string; revision: number }>(
+        `SELECT state, revision FROM "${schema}".heads WHERE record_id = $1`,
+        [created.id],
+      );
+      expect(head.rows[0]).toMatchObject({ state: "active", revision: 2 });
+    });
   });
 
   it("retries failed cleanup, enforces leases and preserves a new generation", async () => {
