@@ -520,12 +520,21 @@ export class SqlMemoryStore implements MemoryStore, ErasureJournalStore {
     tx: SqlSession,
     head: HeadRow,
     nowIso: string,
-  ): Promise<HeadRow> {
-    await tx.execute(
+  ): Promise<HeadRow | undefined> {
+    const updated = await tx.execute(
       `UPDATE heads SET state = 'expired', updated_at = ?
-       WHERE partition_id = ? AND category = ? AND key = ? AND state = 'active'`,
-      [nowIso, head.partition_id, head.category, head.key],
+       WHERE partition_id = ? AND category = ? AND key = ? AND state = 'active'
+         AND generation = ? AND revision = ?`,
+      [
+        nowIso,
+        head.partition_id,
+        head.category,
+        head.key,
+        head.generation,
+        head.revision,
+      ],
     );
+    if (updated.changes === 0) return undefined;
     await this.enqueueCleanup(tx, head, "expire", nowIso);
     await this.afterRecordFenced(tx, {
       partitionId: head.partition_id,
@@ -543,18 +552,31 @@ export class SqlMemoryStore implements MemoryStore, ErasureJournalStore {
     tx: SqlSession,
     partition: PartitionRow,
     head: HeadRow,
-    grant: AuthorizedCategoryGrant | undefined,
+    authorized: { readonly categories: readonly AuthorizedCategoryGrant[] },
     nowIso: string,
     nowMs: number,
   ): Promise<{ head: HeadRow; record?: MemoryRecord }> {
-    if (head.state !== "active") return { head };
-    const revision = await this.getRevision(tx, head);
-    if (!revision) return { head };
-    const record = buildRecord(partition, head, revision);
-    if (isRecordExpiredAt(record, nowMs, grant?.retentionDays)) {
-      return { head: await this.fenceExpiredHead(tx, head, nowIso) };
+    let current = head;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      if (current.state !== "active") return { head: current };
+      const revision = await this.getRevision(tx, current);
+      if (!revision) return { head: current };
+      const grant = findGrant(authorized, current.category, current.category_version);
+      const record = buildRecord(partition, current, revision);
+      if (!isRecordExpiredAt(record, nowMs, grant?.retentionDays)) {
+        return { head: current, record };
+      }
+      const fenced = await this.fenceExpiredHead(tx, current, nowIso);
+      if (fenced) return { head: fenced };
+      const reloaded = await this.getHeadByRecordId(
+        tx,
+        current.partition_id,
+        current.record_id,
+      );
+      if (!reloaded) return { head: current };
+      current = reloaded;
     }
-    return { head, record };
+    return { head: current };
   }
 
   private async activeHeadRevisions(
@@ -751,9 +773,14 @@ export class SqlMemoryStore implements MemoryStore, ErasureJournalStore {
         request.key,
       );
       if (head && head.state === "active") {
-        const existingGrant =
-          findGrant(request.authorized, head.category, head.category_version) ?? undefined;
-        const fenced = await this.fenceIfExpired(tx, partition, head, existingGrant, nowIso, nowMs);
+        const fenced = await this.fenceIfExpired(
+          tx,
+          partition,
+          head,
+          request.authorized,
+          nowIso,
+          nowMs,
+        );
         head = fenced.head;
         if (head.state === "active") {
           throw new MemoryConflictError("active_record_exists");
@@ -890,7 +917,14 @@ export class SqlMemoryStore implements MemoryStore, ErasureJournalStore {
       if (!head) throw new MemoryNotFoundError();
       const grant = findGrant(request.authorized, head.category, head.category_version);
       if (!grant) throw new MemoryNotFoundError();
-      const fenced = await this.fenceIfExpired(tx, partition, head, grant, nowIso, nowMs);
+      const fenced = await this.fenceIfExpired(
+        tx,
+        partition,
+        head,
+        request.authorized,
+        nowIso,
+        nowMs,
+      );
       if (fenced.head.state !== "active" || !fenced.record) throw new MemoryNotFoundError();
       const version = nextCorrectionVersion(
         {
@@ -1001,9 +1035,22 @@ export class SqlMemoryStore implements MemoryStore, ErasureJournalStore {
       if (!head) throw new MemoryNotFoundError();
       const grant = findGrant(request.authorized, head.category, head.category_version);
       if (!grant) throw new MemoryNotFoundError();
-      const fenced = await this.fenceIfExpired(tx, partition, head, grant, nowIso, nowMs);
+      const fenced = await this.fenceIfExpired(
+        tx,
+        partition,
+        head,
+        request.authorized,
+        nowIso,
+        nowMs,
+      );
       if (fenced.head.state !== "active" || !fenced.record) throw new MemoryNotFoundError();
-      if (!isRecordRecallableAt(fenced.record, nowMs, grant.retentionDays)) {
+      const fencedGrant = findGrant(
+        request.authorized,
+        fenced.head.category,
+        fenced.head.category_version,
+      );
+      if (!fencedGrant) throw new MemoryNotFoundError();
+      if (!isRecordRecallableAt(fenced.record, nowMs, fencedGrant.retentionDays)) {
         throw new MemoryNotFoundError();
       }
       assertExpectedVersion(fenced.head, expected);
@@ -1068,11 +1115,31 @@ export class SqlMemoryStore implements MemoryStore, ErasureJournalStore {
       if (!partition) return undefined;
       const head = await this.getHeadByRecordId(tx, partition.partition_id, recordId);
       if (!head) return undefined;
+      const recordLock = canonicalJson([
+        this.storeId,
+        ...scopeTuple(request.authorized.scope),
+        ...subjectTuple(request.authorized.subject),
+        recordId,
+      ]);
+      await tx.lock(recordLock, 2);
       const grant = findGrant(request.authorized, head.category, head.category_version);
       if (!grant) return undefined;
-      const fenced = await this.fenceIfExpired(tx, partition, head, grant, nowIso, nowMs);
+      const fenced = await this.fenceIfExpired(
+        tx,
+        partition,
+        head,
+        request.authorized,
+        nowIso,
+        nowMs,
+      );
       if (fenced.head.state !== "active" || !fenced.record) return undefined;
-      if (!isRecordRecallableAt(fenced.record, nowMs, grant.retentionDays)) return undefined;
+      const fencedGrant = findGrant(
+        request.authorized,
+        fenced.head.category,
+        fenced.head.category_version,
+      );
+      if (!fencedGrant) return undefined;
+      if (!isRecordRecallableAt(fenced.record, nowMs, fencedGrant.retentionDays)) return undefined;
       return jsonClone(fenced.record);
     });
   }
@@ -1600,8 +1667,8 @@ export class SqlMemoryStore implements MemoryStore, ErasureJournalStore {
           created_at: row.created_at,
           updated_at: row.updated_at,
         };
-        await this.fenceExpiredHead(tx, head, nowIso);
-        expired += 1;
+        const fenced = await this.fenceExpiredHead(tx, head, nowIso);
+        if (fenced) expired += 1;
       }
       const due = await tx.queryRows<CleanupRow>(
         `SELECT * FROM cleanup
